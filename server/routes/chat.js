@@ -1,0 +1,269 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import express from "express";
+import multer from "multer";
+import rateLimit from "express-rate-limit";
+import { config } from "../config.js";
+import {
+  addAttachment,
+  addMessage,
+  createConversation,
+  getConversationOwned,
+  getMessagesWithAttachments,
+  setConversationAutoTitle,
+  updateConversationInteraction,
+} from "../db.js";
+import {
+  countWords,
+  isValidUuid,
+  sanitizeErrorForClient,
+  validateUploadedFile,
+} from "../security.js";
+import { geminiService } from "../geminiService.js";
+
+const router = express.Router();
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    files: config.maxAttachmentsPerMessage,
+    fileSize: config.maxDocSizeBytes,
+  },
+});
+
+const chatLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.ownerId || req.ip,
+  message: {
+    error: "Too many messages sent in a short time. Please wait a moment and try again.",
+  },
+});
+
+function handleUploadMiddleware(req, res, next) {
+  upload.array("files", config.maxAttachmentsPerMessage)(req, res, (err) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(400).json({
+          error: `File exceeds the ${Math.round(config.maxDocSizeBytes / (1024 * 1024))} MB upload limit.`,
+        });
+      }
+      if (err.code === "LIMIT_FILE_COUNT") {
+        return res.status(400).json({
+          error: `Maximum ${config.maxAttachmentsPerMessage} files can be attached per message.`,
+        });
+      }
+      return res.status(400).json({ error: "Invalid file upload." });
+    }
+    return res.status(400).json({ error: "Failed to process uploaded files." });
+  });
+}
+
+function writeSseEvent(res, eventName, payload) {
+  if (res.writableEnded) return;
+  res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+}
+
+router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
+  const rawConvId =
+    typeof req.body?.conversationId === "string"
+      ? req.body.conversationId.trim()
+      : "";
+  const messageText =
+    typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  const files = Array.isArray(req.files) ? req.files : [];
+
+  if (!messageText && files.length === 0) {
+    return res.status(400).json({
+      error: "Please enter a message or attach a file/image.",
+    });
+  }
+
+  const words = countWords(messageText);
+  if (words > config.maxWords) {
+    return res.status(400).json({
+      error: `Message exceeds the ${config.maxWords}-word limit (${words} words provided).`,
+    });
+  }
+
+  // Validate all uploaded files before persisting anything
+  const validatedFiles = [];
+  for (const file of files) {
+    const check = validateUploadedFile(file);
+    if (!check.ok) {
+      return res.status(400).json({ error: check.error });
+    }
+    validatedFiles.push({ ...check, buffer: file.buffer });
+  }
+
+  // Verify or create owned conversation
+  let conversation;
+  if (rawConvId) {
+    if (!isValidUuid(rawConvId)) {
+      return res.status(400).json({ error: "Invalid conversation ID." });
+    }
+    conversation = getConversationOwned(rawConvId, req.ownerId);
+    if (!conversation) {
+      return res.status(404).json({ error: "Conversation not found." });
+    }
+  } else {
+    conversation = createConversation({ ownerId: req.ownerId });
+  }
+
+  // Load history BEFORE saving current user message (used if stateless replay fallback is needed)
+  const priorMessages = getMessagesWithAttachments(conversation.id);
+
+  // Save user message + attachments on disk
+  const userMessage = addMessage({
+    conversationId: conversation.id,
+    role: "user",
+    content: messageText,
+  });
+
+  const storedAttachments = [];
+  const internalAttachments = [];
+  const convUploadDir = path.join(config.uploadDir, conversation.id);
+  fs.mkdirSync(convUploadDir, { recursive: true });
+
+  // Only process attachments if files were actually uploaded
+  if (validatedFiles.length > 0) {
+    for (const vf of validatedFiles) {
+      const attId = crypto.randomUUID();
+      const ext = path.extname(vf.safeName) || "";
+      const diskPath = path.join(convUploadDir, `${attId}${ext}`);
+      fs.writeFileSync(diskPath, vf.buffer);
+
+      const publicAtt = addAttachment({
+        id: attId,
+        conversationId: conversation.id,
+        messageId: userMessage.id,
+        kind: vf.kind,
+        originalName: vf.safeName,
+        mimeType: vf.mimeType,
+        sizeBytes: vf.sizeBytes,
+        storagePath: diskPath,
+      });
+
+      storedAttachments.push(publicAtt);
+      internalAttachments.push({
+        ...publicAtt,
+        originalName: vf.safeName,
+        storagePath: diskPath,
+      });
+    }
+  }
+
+  userMessage.attachments = storedAttachments;
+
+  // Begin SSE response
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    abortController.abort(new Error("timeout"));
+  }, config.geminiTimeoutMs);
+
+  let clientClosed = false;
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      abortController.abort(new Error("client_disconnected"));
+    }
+  });
+
+  writeSseEvent(res, "meta", {
+    conversationId: conversation.id,
+    userMessage,
+    model: geminiService.getStatus().activeModel,
+  });
+
+  try {
+    let streamedText = "";
+
+    const result = await geminiService.streamChat({
+      prompt: messageText,
+      attachments: internalAttachments,
+      previousInteractionId: conversation.lastInteractionId,
+      historyMessages: priorMessages,
+      signal: abortController.signal,
+      onDelta: (chunk) => {
+        streamedText += chunk;
+        writeSseEvent(res, "delta", { text: chunk });
+      },
+    });
+
+    const finalText = result.text || streamedText || "";
+    const assistantMessage = addMessage({
+      conversationId: conversation.id,
+      role: "assistant",
+      content: finalText,
+      interactionId: result.interactionId,
+      modelUsed: result.modelUsed,
+    });
+
+    if (result.interactionId) {
+      updateConversationInteraction(
+        conversation.id,
+        req.ownerId,
+        result.interactionId
+      );
+    }
+
+    let updatedTitle = conversation.title;
+    if (!conversation.titleGenerated) {
+      const cleaned = messageText.replace(/\s+/g, " ").trim();
+      if (cleaned) {
+        const wordsPreview = cleaned.split(" ").slice(0, 6).join(" ");
+        updatedTitle =
+          wordsPreview.length > 48
+            ? `${wordsPreview.slice(0, 45)}...`
+            : wordsPreview;
+      } else if (internalAttachments.length > 0) {
+        updatedTitle = `File: ${internalAttachments[0].originalName}`.slice(0, 48);
+      }
+    }
+
+    writeSseEvent(res, "done", {
+      conversationId: conversation.id,
+      title: updatedTitle,
+      assistantMessage,
+      modelUsed: result.modelUsed,
+    });
+
+    if (!conversation.titleGenerated) {
+      const attachmentNames = internalAttachments.map((a) => a.originalName);
+      geminiService
+        .generateChatTitle(messageText, finalText, attachmentNames)
+        .then((smartTitle) => {
+          if (smartTitle) {
+            setConversationAutoTitle(conversation.id, req.ownerId, smartTitle);
+          }
+        })
+        .catch(() => {});
+    }
+  } catch (err) {
+    if (!clientClosed) {
+      const safeErr = sanitizeErrorForClient(err);
+      writeSseEvent(res, "error", {
+        code: safeErr.code,
+        error: safeErr.message,
+        status: safeErr.status,
+      });
+    }
+  } finally {
+    clearTimeout(timeoutHandle);
+    if (!res.writableEnded) {
+      res.end();
+    }
+  }
+});
+
+export default router;

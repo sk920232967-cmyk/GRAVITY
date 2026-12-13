@@ -1,0 +1,13 @@
+node_modules/
+client/node_modules/
+client/dist/
+data/
+uploads/
+*.sqlite
+*.db
+.DS_Store
+Thumbs.db
+.vercel
+.env
+.env.*
+!.env.example

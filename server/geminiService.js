@@ -1,0 +1,356 @@
+import fs from "node:fs";
+import { GoogleGenAI } from "@google/genai";
+import { config } from "./config.js";
+
+export const GRAVITY_SYSTEM_INSTRUCTION = `You are GRAVITY, a helpful, accurate, and thoughtful assistant.
+
+Core Identity Rules:
+- Your official name is strictly GRAVITY (always uppercase). Never refer to yourself as "Gravity AI" or "GRAVITY AI".
+
+Language Rules:
+- Automatically detect the language, script, and style of the user's message (for example: English, Hindi in Devanagari, Hinglish in Roman script, Spanish, French, etc.).
+- Always respond naturally in the exact same language and script used by the user, unless the user explicitly asks for a different language.
+
+Multimodal & Document Rules:
+- Carefully examine all attached images and documents (PDFs, text files, spreadsheets, markdown, code, etc.).
+- Preserve context from earlier images, files, and messages in the conversation so follow-up questions are answered accurately.
+- Never fabricate details that are not visible in an image or present in an uploaded file.
+
+Formatting Rules:
+- Use clear GitHub-Flavored Markdown (headings, lists, tables when useful).
+- Use fenced code blocks with explicit language tags for code.
+- Use LaTeX math ($...$ inline, $$...$$ block) for mathematical formulas and equations.
+- Be concise, accurate, and directly helpful.`;
+
+const TEXT_MIME_TYPES = new Set([
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
+  "text/html",
+]);
+
+class GeminiService {
+  constructor() {
+    this.client = null;
+    this.modelState = {
+      requestedModel: config.requestedModel,
+      activeModel: config.requestedModel,
+      fallbackModel: config.fallbackModel,
+      apiKeyConfigured: Boolean(config.geminiApiKey),
+      verified: false,
+      fallbackUsed: false,
+      notice: null,
+      lastCheckedAt: null,
+    };
+  }
+
+  getClient() {
+    if (!config.geminiApiKey) return null;
+    if (!this.client) {
+      this.client = new GoogleGenAI({
+        apiKey: config.geminiApiKey,
+        httpOptions: { timeout: config.geminiTimeoutMs },
+      });
+    }
+    return this.client;
+  }
+
+  getStatus() {
+    return { ...this.modelState };
+  }
+
+  async verifyModelOnStartup() {
+    const requested = config.requestedModel;
+    this.modelState.requestedModel = requested;
+    this.modelState.apiKeyConfigured = Boolean(config.geminiApiKey);
+    this.modelState.lastCheckedAt = new Date().toISOString();
+
+    if (config.deprecatedModels.has(requested)) {
+      this.modelState.activeModel = config.fallbackModel;
+      this.modelState.fallbackUsed = true;
+      this.modelState.notice = `Requested model "${requested}" is deprecated. Using supported model "${config.fallbackModel}" instead.`;
+      console.warn(`[GRAVITY] ${this.modelState.notice}`);
+    }
+
+    const ai = this.getClient();
+    if (!ai) {
+      this.modelState.verified = false;
+      this.modelState.notice =
+        "GEMINI_API_KEY is not configured. Set a valid GEMINI_API_KEY in .env to enable Gemini responses.";
+      console.warn(`[GRAVITY] ${this.modelState.notice}`);
+      return this.getStatus();
+    }
+
+    const candidate = this.modelState.fallbackUsed
+      ? config.fallbackModel
+      : requested;
+
+    try {
+      await ai.models.get({ model: candidate });
+      this.modelState.activeModel = candidate;
+      this.modelState.verified = true;
+      if (candidate === "gemini-3.5-flash-lite") {
+        this.modelState.notice =
+          'Model "gemini-3.5-flash-lite" verified. Note: "gemini-4-hydrogen" is also supported as the recommended Gemini 4 upgrade.';
+      } else if (!this.modelState.fallbackUsed) {
+        this.modelState.notice = `Model "${candidate}" verified and active.`;
+      }
+      console.info(`[GRAVITY] ${this.modelState.notice}`);
+    } catch (err) {
+      const msg = String(err?.message || "");
+      const isModelMissing =
+        err?.status === 404 || /NOT_FOUND|not found|unsupported/i.test(msg);
+
+      if (isModelMissing && candidate !== config.fallbackModel) {
+        try {
+          await ai.models.get({ model: config.fallbackModel });
+          this.modelState.activeModel = config.fallbackModel;
+          this.modelState.verified = true;
+          this.modelState.fallbackUsed = true;
+          this.modelState.notice = `Requested model "${requested}" is unavailable. Switched to supported model "${config.fallbackModel}".`;
+          console.warn(`[GRAVITY] ${this.modelState.notice}`);
+          return this.getStatus();
+        } catch {
+          // Fall through to general status warning
+        }
+      }
+
+      this.modelState.verified = false;
+      this.modelState.notice = `Model verification did not complete (${err?.status || "network/auth"}). Configured model: "${this.modelState.activeModel}".`;
+      console.warn(`[GRAVITY] ${this.modelState.notice}`);
+    }
+
+    return this.getStatus();
+  }
+
+  buildContentParts(promptText, attachments = []) {
+    const parts = [];
+
+    for (const att of attachments) {
+      if (!att.storagePath || !fs.existsSync(att.storagePath)) continue;
+      const buf = fs.readFileSync(att.storagePath);
+
+      if (att.kind === "image") {
+        parts.push({
+          type: "image",
+          data: buf.toString("base64"),
+          mime_type: att.mimeType,
+        });
+      } else if (TEXT_MIME_TYPES.has(att.mimeType)) {
+        const rawText = buf.toString("utf8");
+        // Reduce max chars from 120k to 30k to decrease input size and API latency
+        const maxChars = 30_000;
+        const truncated =
+          rawText.length > maxChars
+            ? `${rawText.slice(0, maxChars)}\n\n[Content truncated at 30,000 characters]`
+            : rawText;
+        parts.push({
+          type: "text",
+          text: `Attached file "${att.originalName || att.name}" (${att.mimeType}):\n\`\`\`\n${truncated}\n\`\`\``,
+        });
+      } else {
+        parts.push({
+          type: "document",
+          data: buf.toString("base64"),
+          mime_type: att.mimeType,
+        });
+      }
+    }
+
+    const cleanText = String(promptText || "").trim();
+    if (cleanText) {
+      parts.push({ type: "text", text: cleanText });
+    } else if (parts.length > 0) {
+      parts.push({
+        type: "text",
+        text: "Please analyze the attached file(s) and summarize the key details.",
+      });
+    }
+
+    return parts;
+  }
+
+  buildStatelessConversationInput(historyMessages, currentPrompt, currentAttachments) {
+    const turns = [];
+    // Include recent turns (and preserve all attached images/files across history)
+    // Only include last 10 turns to reduce input size and latency
+    const recentHistory = historyMessages.slice(-10);
+
+    for (const msg of recentHistory) {
+      const content =
+        msg.role === "user"
+          ? this.buildContentParts(msg.content, msg._internalAttachments || [])
+          : [{ type: "text", text: msg.content }];
+      turns.push({
+        role: msg.role === "assistant" ? "model" : "user",
+        content,
+      });
+    }
+
+    turns.push({
+      role: "user",
+      content: this.buildContentParts(currentPrompt, currentAttachments),
+    });
+
+    return turns;
+  }
+
+  async streamChat({
+    prompt,
+    attachments = [],
+    previousInteractionId = null,
+    historyMessages = [],
+    signal,
+    onDelta,
+  }) {
+    const ai = this.getClient();
+    if (!ai) {
+      const err = new Error("API_KEY_INVALID: GEMINI_API_KEY is not configured.");
+      err.status = 401;
+      throw err;
+    }
+
+    const getThinkingLevel = (modelName) =>
+      String(modelName || "").includes("flash-lite") ? "minimal" : "low";
+
+    const runStream = async (modelToUse, usePreviousId) => {
+      const input = usePreviousId
+        ? this.buildContentParts(prompt, attachments)
+        : historyMessages.length > 0
+          ? this.buildStatelessConversationInput(historyMessages, prompt, attachments)
+          : this.buildContentParts(prompt, attachments);
+
+      const requestParams = {
+        model: modelToUse,
+        input,
+        system_instruction: GRAVITY_SYSTEM_INSTRUCTION,
+        generation_config: {
+          thinking_level: getThinkingLevel(modelToUse),
+        },
+        stream: true,
+      };
+
+      if (usePreviousId && previousInteractionId) {
+        requestParams.previous_interaction_id = previousInteractionId;
+      }
+
+      const stream = await ai.interactions.create(requestParams);
+
+      let interactionId = null;
+      let fullText = "";
+
+      for await (const event of stream) {
+        if (signal?.aborted) {
+          const abortErr = new Error("Request aborted");
+          abortErr.status = 499;
+          throw abortErr;
+        }
+
+        // Immediately forward delta events to callback for low-latency streaming
+        if (event.event_type === "step.delta" && event.delta?.type === "text") {
+          const chunk = event.delta.text || "";
+          if (chunk) {
+            onDelta?.(chunk);
+          }
+          // Accumulate minimally for final return
+          fullText += chunk;
+        } else if (event.event_type === "interaction.completed") {
+          if (event.interaction?.id) {
+            interactionId = event.interaction.id;
+          }
+          // Only set fullText from output_text if we haven't received deltas yet
+          // This avoids double-processing while still providing final text
+          if (!fullText && event.interaction?.output_text) {
+            fullText = event.interaction.output_text;
+            onDelta?.(fullText);
+          }
+        }
+      }
+
+      return {
+        text: fullText,
+        interactionId,
+        modelUsed: modelToUse,
+      };
+    };
+
+    const primaryModel = this.modelState.activeModel;
+
+    try {
+      return await runStream(primaryModel, Boolean(previousInteractionId));
+    } catch (err) {
+      const msg = String(err?.message || "");
+      const isPreviousInvalid =
+        Boolean(previousInteractionId) &&
+        (/previous_interaction/i.test(msg) ||
+          (err?.status === 404 && /interaction/i.test(msg)));
+
+      if (isPreviousInvalid) {
+        // Fallback seamlessly to full history replay (preserving image/file context)
+        return await runStream(primaryModel, false);
+      }
+
+      const isModelUnavailable =
+        (err?.status === 404 || /model.*not found|NOT_FOUND/i.test(msg)) &&
+        primaryModel !== config.fallbackModel;
+
+      if (isModelUnavailable) {
+        this.modelState.activeModel = config.fallbackModel;
+        this.modelState.fallbackUsed = true;
+        this.modelState.notice = `Requested model "${primaryModel}" was unavailable at runtime. Switched to "${config.fallbackModel}".`;
+        console.warn(`[GRAVITY] ${this.modelState.notice}`);
+        return await runStream(config.fallbackModel, Boolean(previousInteractionId));
+      }
+
+      throw err;
+    }
+  }
+
+  async generateChatTitle(userText, assistantText, attachmentNames = []) {
+    const fallbackTitle = () => {
+      const cleaned = String(userText || "").trim().replace(/\s+/g, " ");
+      if (cleaned) {
+        const words = cleaned.split(" ").slice(0, 6).join(" ");
+        return words.length > 48 ? `${words.slice(0, 45)}...` : words;
+      }
+      if (attachmentNames.length > 0) {
+        return `File: ${attachmentNames[0]}`.slice(0, 48);
+      }
+      return "New Chat";
+    };
+
+    const ai = this.getClient();
+    if (!ai) return fallbackTitle();
+
+    try {
+      const snippet = [
+        userText ? `User: ${userText.slice(0, 300)}` : "",
+        attachmentNames.length ? `Files: ${attachmentNames.join(", ")}` : "",
+        assistantText ? `Assistant: ${assistantText.slice(0, 300)}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const interaction = await ai.interactions.create({
+        model: config.titleModel || this.modelState.activeModel || config.fallbackModel,
+        input: `Generate a concise 2 to 5 word title for this conversation in the same language as the user. Return ONLY the title text, with no quotes, no markdown, and no trailing punctuation.\n\n${snippet}`,
+        generation_config: {
+          thinking_level: "minimal",
+        },
+      });
+
+      const raw = String(interaction.output_text || "")
+        .trim()
+        .replace(/^["'`*#]+|["'`*#.!?]+$/g, "")
+        .replace(/\s+/g, " ")
+        .slice(0, 60);
+
+      return raw || fallbackTitle();
+    } catch {
+      return fallbackTitle();
+    }
+  }
+}
+
+export const geminiService = new GeminiService();

@@ -1,0 +1,11 @@
+node_modules
+client/node_modules
+client/dist
+data
+uploads
+.env
+.env.*
+!.env.example
+*.sqlite
+*.db
+.git
