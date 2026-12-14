@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowDown, Check, Copy, FileText, Pencil, X } from "lucide-react";
+import { ArrowDown, Check, Copy, FileDown, FileText, Pencil, X } from "lucide-react";
 import type { ChatMessage } from "../types";
+import { downloadMarkdownPdf } from "../utils/pdfGenerator";
 import { clampToMaxWords, MAX_INPUT_WORDS } from "../utils/words";
 import { GravityLogo } from "./GravityLogo";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -34,6 +35,7 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(
     onZoomImage,
   }) => {
     const [copied, setCopied] = useState(false);
+    const [exportingPdf, setExportingPdf] = useState(false);
     const [isHolding, setIsHolding] = useState(false);
     const [draftText, setDraftText] = useState(message.content);
     const holdTimerRef = useRef<number | null>(null);
@@ -100,6 +102,22 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(
         setTimeout(() => setCopied(false), 1800);
       } catch {
         // Ignore clipboard denial
+      }
+    };
+
+    const handleDownloadMessagePdf = async () => {
+      if (exportingPdf || !message.content.trim()) return;
+      setExportingPdf(true);
+      try {
+        const firstHeading = message.content.match(/^#\s+(.+)$/m)?.[1];
+        const title = firstHeading ? firstHeading.trim() : "GRAVITY Response";
+        await downloadMarkdownPdf({
+          title,
+          content: message.content,
+          filename: title,
+        });
+      } finally {
+        setExportingPdf(false);
       }
     };
 
@@ -235,15 +253,28 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(
             {!isUser && !message.isStreaming && message.content && (
               <div className="message-meta-bar">
                 <span>GRAVITY</span>
-                <button
-                  type="button"
-                  className="copy-msg-btn"
-                  onClick={handleCopy}
-                  aria-label="Copy response"
-                >
-                  {copied ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copied ? "Copied" : "Copy"}</span>
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="copy-msg-btn"
+                    onClick={handleDownloadMessagePdf}
+                    disabled={exportingPdf}
+                    aria-label="Download as PDF"
+                    data-testid="msg-download-pdf-btn"
+                  >
+                    <FileDown size={13} />
+                    <span>{exportingPdf ? "Saving..." : "PDF"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="copy-msg-btn"
+                    onClick={handleCopy}
+                    aria-label="Copy response"
+                  >
+                    {copied ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copied ? "Copied" : "Copy"}</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>

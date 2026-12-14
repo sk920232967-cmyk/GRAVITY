@@ -341,6 +341,46 @@ class GeminiService {
     }
   }
 
+  async generatePdfDraft({ prompt, signal }) {
+    const ai = this.getClient();
+    if (!ai) {
+      const err = new Error("API_KEY_INVALID: GEMINI_API_KEY is not configured.");
+      err.status = 401;
+      throw err;
+    }
+
+    const activeModel = this.modelState.activeModel || config.fallbackModel;
+    const thinkingLevel = String(activeModel).includes("flash-lite")
+      ? "minimal"
+      : "low";
+
+    const interaction = await ai.interactions.create({
+      model: activeModel,
+      system_instruction: `${GRAVITY_SYSTEM_INSTRUCTION}
+
+PDF Document Authoring Mode:
+- Produce a well-structured, clean, print-ready document in Markdown suitable for exporting directly to a PDF.
+- Use clear headings (#, ##), concise paragraphs, bullet lists, and fenced code blocks where appropriate.
+- Do not include conversational filler like "Here is your PDF" before or after the document.`,
+      input: String(prompt || "").trim(),
+      generation_config: {
+        thinking_level: thinkingLevel,
+      },
+      ...(signal ? {} : {}),
+    });
+
+    const raw = String(interaction.output_text || "").trim();
+    const headingMatch = raw.match(/^#\s+(.+)$/m);
+    const derivedTitle = headingMatch
+      ? headingMatch[1].trim().slice(0, 80)
+      : String(prompt || "GRAVITY Document").trim().slice(0, 60);
+
+    return {
+      title: derivedTitle || "GRAVITY Document",
+      content: raw,
+    };
+  }
+
   async generateChatTitle(userText, assistantText, attachmentNames = []) {
     const fallbackTitle = () => {
       const cleaned = String(userText || "").trim().replace(/\s+/g, " ");

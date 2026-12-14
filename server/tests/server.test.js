@@ -438,5 +438,29 @@ describe("GRAVITY Backend API & Multi-turn Flows", () => {
     assert.equal(afterEdit.messages.length, 2);
     assert.equal(afterEdit.messages[0].content, "Updated image question");
     assert.equal(afterEdit.messages[0].attachments.length, 1);
+
+    // 8. Verify PDF draft generation endpoint validation and response
+    const emptyDraft = await fetch(`${baseUrl}/api/pdf-draft`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: ownerCookie },
+      body: JSON.stringify({ prompt: "   " }),
+    });
+    assert.equal(emptyDraft.status, 400);
+
+    const origPdfDraft = geminiService.generatePdfDraft.bind(geminiService);
+    geminiService.generatePdfDraft = async ({ prompt }) => ({
+      title: "Python Notes",
+      content: `# Python Notes\n\nGenerated for: ${prompt}`,
+    });
+    const okDraft = await fetch(`${baseUrl}/api/pdf-draft`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: ownerCookie },
+      body: JSON.stringify({ prompt: "Create short Python notes" }),
+    });
+    assert.equal(okDraft.status, 200);
+    const draftJson = await okDraft.json();
+    assert.equal(draftJson.title, "Python Notes");
+    assert.ok(draftJson.content.includes("Create short Python notes"));
+    geminiService.generatePdfDraft = origPdfDraft;
   });
 });

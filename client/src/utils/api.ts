@@ -74,6 +74,20 @@ export async function deleteConversationApi(id: string): Promise<void> {
   await parseJsonSafe<{ ok: boolean }>(res);
 }
 
+export async function generatePdfDraftApi(
+  prompt: string,
+  signal?: AbortSignal
+): Promise<{ title: string; content: string }> {
+  const res = await fetch("/api/pdf-draft", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt }),
+    signal,
+  });
+  return parseJsonSafe<{ title: string; content: string }>(res);
+}
+
 export interface StreamCallbacks {
   onMeta: (payload: {
     conversationId: string;

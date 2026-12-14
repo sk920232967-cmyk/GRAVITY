@@ -360,4 +360,43 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
   }
 });
 
+router.post("/pdf-draft", chatLimiter, async (req, res) => {
+  const prompt =
+    typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
+
+  if (!prompt) {
+    return res
+      .status(400)
+      .json({ error: "Please describe what you want in your PDF." });
+  }
+
+  const words = countWords(prompt);
+  if (words > config.maxWords) {
+    return res.status(400).json({
+      error: `Prompt exceeds the ${config.maxWords}-word limit (${words} words provided).`,
+    });
+  }
+
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    abortController.abort(new Error("timeout"));
+  }, config.geminiTimeoutMs);
+
+  try {
+    const draft = await geminiService.generatePdfDraft({
+      prompt,
+      signal: abortController.signal,
+    });
+    return res.json(draft);
+  } catch (err) {
+    const safeErr = sanitizeErrorForClient(err);
+    return res.status(safeErr.status).json({
+      error: safeErr.message,
+      code: safeErr.code,
+    });
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+});
+
 export default router;

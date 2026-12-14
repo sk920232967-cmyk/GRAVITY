@@ -21,6 +21,7 @@ import { Navbar } from "./components/Navbar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { MessageList } from "./components/MessageList";
 import { ChatInputBar } from "./components/ChatInputBar";
+import { PdfGeneratorModal } from "./components/PdfGeneratorModal";
 
 const THEME_STORAGE_KEY = "gravity_theme";
 const ACTIVE_CHAT_STORAGE_KEY = "gravity_active_conversation";
@@ -75,6 +76,7 @@ export const App: React.FC = () => {
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [isBusy, setIsBusy] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -688,6 +690,7 @@ export const App: React.FC = () => {
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
             onToggleTheme={handleToggleTheme}
             onNewChat={handleNewChat}
+            onOpenPdfGenerator={() => setPdfModalOpen(true)}
           />
 
           {showNoticeBanner && health?.notice && (
@@ -727,12 +730,22 @@ export const App: React.FC = () => {
             onRemoveFile={handleRemoveFile}
             onSend={() => executeSend()}
             onStop={() => abortRef.current?.abort()}
+            onOpenPdfGenerator={() => setPdfModalOpen(true)}
             isBusy={isBusy}
             errorMsg={inputError}
             onClearError={() => setInputError(null)}
           />
         </main>
       </div>
+
+      <PdfGeneratorModal
+        open={pdfModalOpen}
+        onClose={() => setPdfModalOpen(false)}
+        activeChatTitle={
+          conversations.find((c) => c.id === activeConversationId)?.title
+        }
+        messages={messages}
+      />
     </>
   );
 };

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  FilePlus2,
   FileText,
   Image as ImageIcon,
   Mic,
@@ -26,6 +27,7 @@ interface ChatInputBarProps {
   onRemoveFile: (localId: string) => void;
   onSend: () => void;
   onStop?: () => void;
+  onOpenPdfGenerator?: () => void;
   isBusy: boolean;
   errorMsg: string | null;
   onClearError: () => void;
@@ -39,6 +41,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
   onRemoveFile,
   onSend,
   onStop,
+  onOpenPdfGenerator,
   isBusy,
   errorMsg,
   onClearError,
@@ -280,6 +283,19 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
                 >
                   <ImageIcon size={16} />
                   <span>Add Image</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="plus-menu-item"
+                  onClick={() => {
+                    setPlusOpen(false);
+                    onOpenPdfGenerator?.();
+                  }}
+                  data-testid="plus-create-pdf-btn"
+                >
+                  <FilePlus2 size={16} />
+                  <span>Create PDF</span>
                 </button>
               </div>
             )}

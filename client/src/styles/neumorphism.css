@@ -1338,6 +1338,120 @@ textarea {
 }
 
 /* =========================================================
+   PDF GENERATOR MODAL
+   ========================================================= */
+.pdf-modal {
+  width: min(680px, 94vw);
+  max-height: 90dvh;
+  border-radius: 24px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  animation: fadeSlideUp 220ms var(--transition-smooth);
+}
+
+.pdf-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pdf-modal-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.pdf-modal-subtitle {
+  margin: 3px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.pdf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pdf-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.pdf-ai-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pdf-input {
+  width: 100%;
+  height: 42px;
+  border-radius: 14px;
+  padding: 0 14px;
+  font-size: 0.9rem;
+  outline: none;
+}
+
+.pdf-gen-btn {
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 14px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.pdf-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.pdf-template-chip {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.pdf-textarea {
+  width: 100%;
+  min-height: 190px;
+  max-height: 320px;
+  resize: vertical;
+  border-radius: 16px;
+  padding: 12px 14px;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  outline: none;
+}
+
+.pdf-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.pdf-footer-btn {
+  height: 40px;
+  padding: 0 15px;
+  border-radius: 14px;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+/* =========================================================
    MOBILE RESPONSIVENESS
    ========================================================= */
 @media (max-width: 820px) {
@@ -1430,5 +1544,14 @@ textarea {
   .scroll-bottom-btn {
     right: 16px;
     bottom: 104px;
+  }
+
+  .pdf-modal {
+    padding: 16px;
+  }
+
+  .pdf-ai-row {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
