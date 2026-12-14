@@ -381,7 +381,7 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
     }
 
     let finalText = cleanStreamedText || "";
-    if (!finalText && result.text) {
+    if ((result.wasReplaced || !finalText) && result.text) {
       const tagMatch = result.text.match(
         /^\s*\[\[GRAVITY_PDF:\s*([^\]]+?)\s*\]\]\s*(?:\r?\n)?/
       );

@@ -275,6 +275,8 @@ class GeminiService {
 
       let interactionId = null;
       let fullText = "";
+      let completed = false;
+      let streamError = null;
 
       for await (const event of stream) {
         if (signal?.aborted) {
@@ -287,20 +289,23 @@ class GeminiService {
           interactionId = event.interaction.id;
         }
 
+        if (event.event_type === "error") {
+          streamError = event.error || new Error("Stream interrupted");
+          break;
+        }
+
         // Immediately forward delta events to callback for low-latency streaming
         if (event.event_type === "step.delta" && event.delta?.type === "text") {
           const chunk = event.delta.text || "";
           if (chunk) {
             onDelta?.(chunk);
           }
-          // Accumulate minimally for final return
           fullText += chunk;
         } else if (event.event_type === "interaction.completed") {
+          completed = true;
           if (event.interaction?.id) {
             interactionId = event.interaction.id;
           }
-          // Only set fullText from output_text if we haven't received deltas yet
-          // This avoids double-processing while still providing final text
           if (!fullText && event.interaction?.output_text) {
             fullText = event.interaction.output_text;
             onDelta?.(fullText);
@@ -308,10 +313,38 @@ class GeminiService {
         }
       }
 
+      if ((streamError || !completed) && !signal?.aborted) {
+        try {
+          const unary = await ai.interactions.create({
+            ...requestParams,
+            stream: false,
+          });
+          const unaryText = String(unary.output_text || "");
+          if (unaryText) {
+            return {
+              text: unaryText,
+              interactionId: unary.id || interactionId,
+              modelUsed: modelToUse,
+              wasReplaced: true,
+            };
+          }
+        } catch (fallbackErr) {
+          if (!fullText) throw fallbackErr;
+        }
+        if (streamError && !fullText) {
+          const err = new Error(
+            streamError.message || "Gemini stream ended with an error."
+          );
+          err.status = streamError.code || 502;
+          throw err;
+        }
+      }
+
       return {
         text: fullText,
         interactionId,
         modelUsed: modelToUse,
+        wasReplaced: false,
       };
     };
 
