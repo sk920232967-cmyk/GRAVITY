@@ -16,6 +16,7 @@ export interface ChatMessage {
   content: string;
   interactionId?: string | null;
   modelUsed?: string | null;
+  pdfTitle?: string | null;
   createdAt: number;
   attachments: AttachmentItem[];
   isStreaming?: boolean;

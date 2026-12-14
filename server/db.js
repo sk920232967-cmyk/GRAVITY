@@ -36,6 +36,7 @@ export function getDb() {
       content TEXT NOT NULL,
       interaction_id TEXT,
       model_used TEXT,
+      pdf_title TEXT,
       created_at INTEGER NOT NULL,
       FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
     );
@@ -61,6 +62,11 @@ export function getDb() {
     CREATE INDEX IF NOT EXISTS idx_attachments_msg
       ON attachments (message_id);
   `);
+
+  const msgCols = db.prepare(`PRAGMA table_info(messages)`).all();
+  if (!msgCols.some((c) => c.name === "pdf_title")) {
+    db.exec(`ALTER TABLE messages ADD COLUMN pdf_title TEXT`);
+  }
 
   dbInstance = db;
   return db;
@@ -224,14 +230,15 @@ export function addMessage({
   content,
   interactionId = null,
   modelUsed = null,
+  pdfTitle = null,
 }) {
   const db = getDb();
   const msgId = id || crypto.randomUUID();
   const now = Date.now();
   db.prepare(
-    `INSERT INTO messages (id, conversation_id, role, content, interaction_id, model_used, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(msgId, conversationId, role, content, interactionId, modelUsed, now);
+    `INSERT INTO messages (id, conversation_id, role, content, interaction_id, model_used, pdf_title, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(msgId, conversationId, role, content, interactionId, modelUsed, pdfTitle, now);
 
   db.prepare(`UPDATE conversations SET updated_at = ? WHERE id = ?`).run(
     now,
@@ -245,6 +252,7 @@ export function addMessage({
     content,
     interactionId,
     modelUsed,
+    pdfTitle,
     createdAt: now,
     attachments: [],
   };
@@ -395,7 +403,7 @@ export function getMessagesWithAttachments(conversationId) {
   const db = getDb();
   const messages = db
     .prepare(
-      `SELECT id, conversation_id, role, content, interaction_id, model_used, created_at
+      `SELECT id, conversation_id, role, content, interaction_id, model_used, pdf_title, created_at
        FROM messages
        WHERE conversation_id = ?
        ORDER BY created_at ASC`
@@ -434,6 +442,7 @@ export function getMessagesWithAttachments(conversationId) {
     content: m.content,
     interactionId: m.interaction_id,
     modelUsed: m.model_used,
+    pdfTitle: m.pdf_title || null,
     createdAt: m.created_at,
     attachments: (byMsg.get(m.id) || []).map(
       ({ storagePath: _sp, geminiFileUri: _u, ...publicAtt }) => publicAtt

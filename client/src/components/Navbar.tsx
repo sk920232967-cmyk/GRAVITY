@@ -1,5 +1,5 @@
 import React from "react";
-import { FileDown, Menu, MessageSquarePlus, Moon, PanelLeft, Sun } from "lucide-react";
+import { Menu, MessageSquarePlus, Moon, PanelLeft, Sun } from "lucide-react";
 import type { HealthInfo, ThemeMode } from "../types";
 import { GravityLogo } from "./GravityLogo";
 
@@ -10,7 +10,6 @@ interface NavbarProps {
   onToggleSidebar: () => void;
   onToggleTheme: () => void;
   onNewChat: () => void;
-  onOpenPdfGenerator: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -20,7 +19,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleSidebar,
   onToggleTheme,
   onNewChat,
-  onOpenPdfGenerator,
 }) => {
   return (
     <header className="navbar">
@@ -47,17 +45,6 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       <div className="navbar-right">
-        <button
-          type="button"
-          className="neu-btn neu-icon-btn"
-          onClick={onOpenPdfGenerator}
-          aria-label="Open PDF Generator"
-          title="PDF Generator"
-          data-testid="navbar-pdf-btn"
-        >
-          <FileDown size={18} />
-        </button>
-
         <button
           type="button"
           className="neu-btn neu-icon-btn"

@@ -70,6 +70,36 @@ function writeSseEvent(res, eventName, payload) {
   res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
 }
 
+function hasPdfCreationIntent(messageText, attachments = []) {
+  const text = String(messageText || "").trim();
+  if (!/\bpdf\b/i.test(text)) return false;
+  const hasUploadedPdf = attachments.some(
+    (a) => a.mimeType === "application/pdf"
+  );
+  const createAction =
+    /(bana|banao|banaye|banado|bna|create|make|generate|export|prepare|write|draft|convert|save|download|ready|chahiye|de do)/i.test(
+      text
+    );
+  if (hasUploadedPdf) {
+    return /(create|make|generate|export|convert|save|new pdf|naya pdf)/i.test(
+      text
+    );
+  }
+  return createAction;
+}
+
+function derivePdfTitle(cleanText, fallbackPrompt) {
+  const headingMatch = String(cleanText || "").match(/^#{1,2}\s+(.+)$/m);
+  if (headingMatch) {
+    return headingMatch[1].replace(/[*`]/g, "").trim().slice(0, 80);
+  }
+  const cleaned = String(fallbackPrompt || "GRAVITY Document")
+    .replace(/\b(pdf|bana\s*do|banao|create|make|generate|export|ka|ki|ke|of|for|a|an|please|me)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (cleaned || "GRAVITY Document").slice(0, 80);
+}
+
 router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
   const rawConvId =
     typeof req.body?.conversationId === "string"
@@ -280,7 +310,17 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
   });
 
   try {
-    let streamedText = "";
+    let rawStreamedText = "";
+    let cleanStreamedText = "";
+    let prefixBuffer = "";
+    let headerResolved = false;
+    let detectedPdfTitle = null;
+
+    const emitCleanDelta = (chunk) => {
+      if (!chunk) return;
+      cleanStreamedText += chunk;
+      writeSseEvent(res, "delta", { text: chunk });
+    };
 
     const result = await geminiService.streamChat({
       prompt: messageText,
@@ -289,18 +329,85 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
       historyMessages: priorMessages,
       signal: abortController.signal,
       onDelta: (chunk) => {
-        streamedText += chunk;
-        writeSseEvent(res, "delta", { text: chunk });
+        rawStreamedText += chunk;
+        if (headerResolved) {
+          emitCleanDelta(chunk);
+          return;
+        }
+        prefixBuffer += chunk;
+        const trimmedStart = prefixBuffer.trimStart();
+        if (!trimmedStart) return;
+
+        if (!trimmedStart.startsWith("[")) {
+          headerResolved = true;
+          emitCleanDelta(prefixBuffer);
+          prefixBuffer = "";
+          return;
+        }
+
+        const tagMatch = prefixBuffer.match(
+          /^\s*\[\[GRAVITY_PDF:\s*([^\]]+?)\s*\]\]\s*(?:\r?\n)?/
+        );
+        if (tagMatch) {
+          detectedPdfTitle = tagMatch[1].trim().slice(0, 100);
+          headerResolved = true;
+          const rest = prefixBuffer.slice(tagMatch[0].length);
+          prefixBuffer = "";
+          if (rest) emitCleanDelta(rest);
+          return;
+        }
+
+        if (prefixBuffer.length > 180 || prefixBuffer.includes("\n\n")) {
+          headerResolved = true;
+          emitCleanDelta(prefixBuffer);
+          prefixBuffer = "";
+        }
       },
     });
 
-    const finalText = result.text || streamedText || "";
+    if (!headerResolved && prefixBuffer) {
+      const tagMatch = prefixBuffer.match(
+        /^\s*\[\[GRAVITY_PDF:\s*([^\]]+?)\s*\]\]\s*(?:\r?\n)?/
+      );
+      if (tagMatch) {
+        detectedPdfTitle = tagMatch[1].trim().slice(0, 100);
+        const rest = prefixBuffer.slice(tagMatch[0].length);
+        if (rest) emitCleanDelta(rest);
+      } else {
+        emitCleanDelta(prefixBuffer);
+      }
+      prefixBuffer = "";
+      headerResolved = true;
+    }
+
+    let finalText = cleanStreamedText || "";
+    if (!finalText && result.text) {
+      const tagMatch = result.text.match(
+        /^\s*\[\[GRAVITY_PDF:\s*([^\]]+?)\s*\]\]\s*(?:\r?\n)?/
+      );
+      if (tagMatch) {
+        detectedPdfTitle = tagMatch[1].trim().slice(0, 100);
+        finalText = result.text.slice(tagMatch[0].length).trimStart();
+      } else {
+        finalText = result.text;
+      }
+    } else {
+      finalText = finalText.trimStart();
+    }
+
+    const pdfTitle =
+      detectedPdfTitle ||
+      (hasPdfCreationIntent(messageText, internalAttachments)
+        ? derivePdfTitle(finalText, messageText)
+        : null);
+
     const assistantMessage = addMessage({
       conversationId: conversation.id,
       role: "assistant",
       content: finalText,
       interactionId: result.interactionId,
       modelUsed: result.modelUsed,
+      pdfTitle,
     });
 
     if (result.interactionId) {
@@ -357,45 +464,6 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
     if (!res.writableEnded) {
       res.end();
     }
-  }
-});
-
-router.post("/pdf-draft", chatLimiter, async (req, res) => {
-  const prompt =
-    typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
-
-  if (!prompt) {
-    return res
-      .status(400)
-      .json({ error: "Please describe what you want in your PDF." });
-  }
-
-  const words = countWords(prompt);
-  if (words > config.maxWords) {
-    return res.status(400).json({
-      error: `Prompt exceeds the ${config.maxWords}-word limit (${words} words provided).`,
-    });
-  }
-
-  const abortController = new AbortController();
-  const timeoutHandle = setTimeout(() => {
-    abortController.abort(new Error("timeout"));
-  }, config.geminiTimeoutMs);
-
-  try {
-    const draft = await geminiService.generatePdfDraft({
-      prompt,
-      signal: abortController.signal,
-    });
-    return res.json(draft);
-  } catch (err) {
-    const safeErr = sanitizeErrorForClient(err);
-    return res.status(safeErr.status).json({
-      error: safeErr.message,
-      code: safeErr.code,
-    });
-  } finally {
-    clearTimeout(timeoutHandle);
   }
 });
 

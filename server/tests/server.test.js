@@ -439,28 +439,40 @@ describe("GRAVITY Backend API & Multi-turn Flows", () => {
     assert.equal(afterEdit.messages[0].content, "Updated image question");
     assert.equal(afterEdit.messages[0].attachments.length, 1);
 
-    // 8. Verify PDF draft generation endpoint validation and response
-    const emptyDraft = await fetch(`${baseUrl}/api/pdf-draft`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: ownerCookie },
-      body: JSON.stringify({ prompt: "   " }),
-    });
-    assert.equal(emptyDraft.status, 400);
+    // 8. Verify chat-triggered PDF generation tag parsing & persistence
+    geminiService.streamChat = async ({ onDelta }) => {
+      const chunks = [
+        "[[GRAVITY_PDF: Physics Formula",
+        " Sheet]]\n\n# Class 12 Physics\n\n$$F = ma$$",
+      ];
+      for (const c of chunks) onDelta?.(c);
+      return {
+        text: chunks.join(""),
+        interactionId: "int_pdf",
+        modelUsed: "gemini-3.5-flash-lite",
+      };
+    };
 
-    const origPdfDraft = geminiService.generatePdfDraft.bind(geminiService);
-    geminiService.generatePdfDraft = async ({ prompt }) => ({
-      title: "Python Notes",
-      content: `# Python Notes\n\nGenerated for: ${prompt}`,
-    });
-    const okDraft = await fetch(`${baseUrl}/api/pdf-draft`, {
+    const pdfForm = new FormData();
+    pdfForm.append("conversationId", convId);
+    pdfForm.append("message", "Class 12 Physics Formula Sheet ka PDF bana do");
+    const pdfRes = await fetch(`${baseUrl}/api/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: ownerCookie },
-      body: JSON.stringify({ prompt: "Create short Python notes" }),
+      headers: { Cookie: ownerCookie },
+      body: pdfForm,
     });
-    assert.equal(okDraft.status, 200);
-    const draftJson = await okDraft.json();
-    assert.equal(draftJson.title, "Python Notes");
-    assert.ok(draftJson.content.includes("Create short Python notes"));
-    geminiService.generatePdfDraft = origPdfDraft;
+    assert.equal(pdfRes.status, 200);
+    const pdfSse = await pdfRes.text();
+    assert.ok(!pdfSse.includes("[[GRAVITY_PDF:"));
+    assert.ok(pdfSse.includes('"pdfTitle":"Physics Formula Sheet"'));
+    assert.ok(pdfSse.includes("Class 12 Physics"));
+
+    const afterPdfRes = await fetch(`${baseUrl}/api/conversations/${convId}`, {
+      headers: { Cookie: ownerCookie },
+    });
+    const afterPdf = await afterPdfRes.json();
+    const lastMsg = afterPdf.messages[afterPdf.messages.length - 1];
+    assert.equal(lastMsg.pdfTitle, "Physics Formula Sheet");
+    assert.ok(!lastMsg.content.includes("[[GRAVITY_PDF:"));
   });
 });

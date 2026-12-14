@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowDown, Check, Copy, FileDown, FileText, Pencil, X } from "lucide-react";
 import type { ChatMessage } from "../types";
-import { downloadMarkdownPdf } from "../utils/pdfGenerator";
+import { downloadMarkdownPdf, sanitizePdfFilename } from "../utils/pdfGenerator";
 import { clampToMaxWords, MAX_INPUT_WORDS } from "../utils/words";
 import { GravityLogo } from "./GravityLogo";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -109,8 +109,7 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(
       if (exportingPdf || !message.content.trim()) return;
       setExportingPdf(true);
       try {
-        const firstHeading = message.content.match(/^#\s+(.+)$/m)?.[1];
-        const title = firstHeading ? firstHeading.trim() : "GRAVITY Response";
+        const title = message.pdfTitle || "GRAVITY Document";
         await downloadMarkdownPdf({
           title,
           content: message.content,
@@ -250,31 +249,43 @@ const MessageItem: React.FC<MessageItemProps> = React.memo(
               <MarkdownRenderer content={message.content} />
             )}
 
+            {!isUser &&
+              !message.isStreaming &&
+              message.pdfTitle &&
+              message.content && (
+                <button
+                  type="button"
+                  className="neu-btn msg-pdf-card"
+                  onClick={handleDownloadMessagePdf}
+                  disabled={exportingPdf}
+                  data-testid="msg-pdf-card"
+                >
+                  <div className="msg-pdf-icon neu-inset">
+                    <FileDown size={18} />
+                  </div>
+                  <div className="msg-pdf-info">
+                    <span className="msg-pdf-name">
+                      {sanitizePdfFilename(message.pdfTitle)}
+                    </span>
+                    <span className="msg-pdf-sub">
+                      {exportingPdf ? "Generating PDF..." : "Click to download PDF"}
+                    </span>
+                  </div>
+                </button>
+              )}
+
             {!isUser && !message.isStreaming && message.content && (
               <div className="message-meta-bar">
                 <span>GRAVITY</span>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <button
-                    type="button"
-                    className="copy-msg-btn"
-                    onClick={handleDownloadMessagePdf}
-                    disabled={exportingPdf}
-                    aria-label="Download as PDF"
-                    data-testid="msg-download-pdf-btn"
-                  >
-                    <FileDown size={13} />
-                    <span>{exportingPdf ? "Saving..." : "PDF"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="copy-msg-btn"
-                    onClick={handleCopy}
-                    aria-label="Copy response"
-                  >
-                    {copied ? <Check size={13} /> : <Copy size={13} />}
-                    <span>{copied ? "Copied" : "Copy"}</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="copy-msg-btn"
+                  onClick={handleCopy}
+                  aria-label="Copy response"
+                >
+                  {copied ? <Check size={13} /> : <Copy size={13} />}
+                  <span>{copied ? "Copied" : "Copy"}</span>
+                </button>
               </div>
             )}
           </div>
