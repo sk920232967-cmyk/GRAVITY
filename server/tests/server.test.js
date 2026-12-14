@@ -12,7 +12,10 @@ process.env.NODE_ENV = "test";
 
 const { createApp } = await import("../index.js");
 const { closeDb } = await import("../db.js");
-const { geminiService } = await import("../geminiService.js");
+const { geminiService, buildSystemInstruction } = await import(
+  "../geminiService.js"
+);
+const { needsLiveWebInfo } = await import("../webSearch.js");
 const { countWords, validateUploadedFile, sanitizeErrorForClient } =
   await import("../security.js");
 
@@ -99,6 +102,14 @@ describe("GRAVITY Security & Validation", () => {
     assert.equal(steps[0].content.length, 2);
     assert.equal(steps[1].type, "model_output");
     assert.equal(steps[2].type, "user_input");
+  });
+
+  it("injects current year in system instruction and detects live-info queries", () => {
+    const sys = buildSystemInstruction();
+    const currentYear = String(new Date().getFullYear());
+    assert.ok(sys.includes(currentYear));
+    assert.equal(needsLiveWebInfo("UGC NET 2027 exam latest update"), true);
+    assert.equal(needsLiveWebInfo("Write a hello world in Python"), false);
   });
 
   it("sanitizes Gemini API errors without leaking secrets", () => {

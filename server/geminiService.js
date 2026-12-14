@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import { GoogleGenAI } from "@google/genai";
 import { config } from "./config.js";
+import { fetchLiveWebContext } from "./webSearch.js";
 
-export const GRAVITY_SYSTEM_INSTRUCTION = `You are GRAVITY, a helpful, accurate, and thoughtful assistant.
+export const GRAVITY_BASE_INSTRUCTION = `You are GRAVITY, a helpful, accurate, and thoughtful assistant.
 
 Core Identity Rules:
 - Your official name is strictly GRAVITY (always uppercase). Never refer to yourself as "Gravity AI" or "GRAVITY AI".
@@ -27,6 +28,28 @@ PDF Creation Mode:
   [[GRAVITY_PDF: Concise Document Title]]
   followed by a blank line and then the complete, print-ready Markdown document.
 - Do NOT include [[GRAVITY_PDF: ...]] for ordinary questions or when summarizing an uploaded PDF unless the user explicitly asks for a new PDF file.`;
+
+export function buildSystemInstruction(liveContext = "") {
+  const now = new Date();
+  const istDate = now.toLocaleDateString("en-IN", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: "Asia/Kolkata",
+  });
+  const currentYear = now.toLocaleDateString("en-US", {
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  });
+
+  return `${GRAVITY_BASE_INSTRUCTION}
+
+Current Date & Freshness Rules:
+- Today's current date is ${istDate} (Current Year: ${currentYear}).
+- ALWAYS treat ${currentYear} as the current year. NEVER say the current year is 2024 or 2025.
+- If Live Web Search Context is provided below, prioritize those up-to-date facts and dates in your answer. If an official upcoming schedule or future event has not been confirmed in the live results, clearly say so without guessing outdated years.${liveContext}`;
+}
 
 const TEXT_MIME_TYPES = new Set([
   "text/plain",
@@ -250,6 +273,10 @@ class GeminiService {
     const getThinkingLevel = (modelName) =>
       String(modelName || "").includes("flash-lite") ? "minimal" : "low";
 
+    const liveContext =
+      attachments.length === 0 ? await fetchLiveWebContext(prompt) : "";
+    const systemInstruction = buildSystemInstruction(liveContext);
+
     const runStream = async (modelToUse, usePreviousId) => {
       const input = usePreviousId
         ? this.buildContentParts(prompt, attachments)
@@ -260,7 +287,7 @@ class GeminiService {
       const requestParams = {
         model: modelToUse,
         input,
-        system_instruction: GRAVITY_SYSTEM_INSTRUCTION,
+        system_instruction: systemInstruction,
         generation_config: {
           thinking_level: getThinkingLevel(modelToUse),
         },
