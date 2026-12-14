@@ -94,12 +94,20 @@ export async function sendChatStream(options: {
   conversationId: string | null;
   message: string;
   files: File[];
+  previousInteractionId?: string | null;
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
   signal?: AbortSignal;
   callbacks: StreamCallbacks;
 }): Promise<void> {
   const form = new FormData();
   if (options.conversationId) {
     form.append("conversationId", options.conversationId);
+  }
+  if (options.previousInteractionId) {
+    form.append("previousInteractionId", options.previousInteractionId);
+  }
+  if (options.history && options.history.length > 0) {
+    form.append("history", JSON.stringify(options.history.slice(-10)));
   }
   form.append("message", options.message);
   for (const file of options.files) {

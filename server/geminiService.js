@@ -172,28 +172,58 @@ class GeminiService {
   }
 
   buildStatelessConversationInput(historyMessages, currentPrompt, currentAttachments) {
-    const turns = [];
+    const steps = [];
     // Include recent turns (and preserve all attached images/files across history)
-    // Only include last 10 turns to reduce input size and latency
     const recentHistory = historyMessages.slice(-10);
 
     for (const msg of recentHistory) {
-      const content =
-        msg.role === "user"
-          ? this.buildContentParts(msg.content, msg._internalAttachments || [])
-          : [{ type: "text", text: msg.content }];
-      turns.push({
-        role: msg.role === "assistant" ? "model" : "user",
-        content,
+      const hasAttachments = (msg._internalAttachments || []).length > 0;
+      const cleanContent = String(msg.content || "").trim();
+      if (!cleanContent && !hasAttachments) continue;
+
+      if (msg.role === "assistant") {
+        // Avoid orphan model_output before any user_input
+        if (steps.length === 0) continue;
+        steps.push({
+          type: "model_output",
+          content: [{ type: "text", text: cleanContent }],
+        });
+      } else {
+        const parts = this.buildContentParts(
+          cleanContent,
+          msg._internalAttachments || []
+        );
+        if (parts.length === 0) continue;
+        // Merge consecutive user_input steps (e.g. after a cancelled/errored turn)
+        const prev = steps[steps.length - 1];
+        if (prev && prev.type === "user_input") {
+          prev.content.push(...parts);
+        } else {
+          steps.push({
+            type: "user_input",
+            content: parts,
+          });
+        }
+      }
+    }
+
+    const currentParts = this.buildContentParts(currentPrompt, currentAttachments);
+    const prev = steps[steps.length - 1];
+    if (prev && prev.type === "user_input") {
+      prev.content.push(...currentParts);
+    } else {
+      steps.push({
+        type: "user_input",
+        content: currentParts,
       });
     }
 
-    turns.push({
-      role: "user",
-      content: this.buildContentParts(currentPrompt, currentAttachments),
-    });
+    // If there's only a single user_input step, plain content array is simplest
+    if (steps.length === 1 && steps[0].type === "user_input") {
+      return steps[0].content;
+    }
 
-    return turns;
+    return steps;
   }
 
   async streamChat({
@@ -245,6 +275,10 @@ class GeminiService {
           const abortErr = new Error("Request aborted");
           abortErr.status = 499;
           throw abortErr;
+        }
+
+        if (event.interaction?.id) {
+          interactionId = event.interaction.id;
         }
 
         // Immediately forward delta events to callback for low-latency streaming

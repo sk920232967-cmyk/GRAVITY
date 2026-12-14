@@ -14,6 +14,7 @@ export interface ChatMessage {
   conversationId: string;
   role: "user" | "assistant";
   content: string;
+  interactionId?: string | null;
   modelUsed?: string | null;
   createdAt: number;
   attachments: AttachmentItem[];

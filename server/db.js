@@ -117,6 +117,14 @@ export function getConversationOwned(conversationId, ownerId) {
   };
 }
 
+export function getConversationOwner(conversationId) {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT owner_id FROM conversations WHERE id = ?`)
+    .get(conversationId);
+  return row ? row.owner_id : null;
+}
+
 export function createConversation({ id, ownerId, title = "New Chat" }) {
   const db = getDb();
   const convId = id || crypto.randomUUID();

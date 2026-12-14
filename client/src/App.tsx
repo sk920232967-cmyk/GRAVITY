@@ -357,11 +357,24 @@ export const App: React.FC = () => {
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const lastInteractionId =
+        [...messages]
+          .reverse()
+          .find((m) => m.role === "assistant" && m.interactionId)
+          ?.interactionId || null;
+
+      const compactHistory = messages
+        .filter((m) => !m.isError && !m.isStreaming && m.content.trim())
+        .slice(-10)
+        .map((m) => ({ role: m.role, content: m.content }));
+
       try {
         await sendChatStream({
           conversationId: activeConversationId,
           message: textToSend,
           files: filesToSend.map((pf) => pf.file),
+          previousInteractionId: lastInteractionId,
+          history: compactHistory,
           signal: controller.signal,
           callbacks: {
             onMeta: ({ conversationId, userMessage }) => {
@@ -498,7 +511,7 @@ export const App: React.FC = () => {
         abortRef.current = null;
       }
     },
-    [activeConversationId, input, pendingFiles, persistActiveChatId]
+    [activeConversationId, input, messages, pendingFiles, persistActiveChatId]
   );
 
   const showNoticeBanner =

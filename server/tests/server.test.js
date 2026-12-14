@@ -84,6 +84,23 @@ describe("GRAVITY Security & Validation", () => {
     assert.equal(exeFile.ok, false);
   });
 
+  it("builds valid Interactions Step[] history and merges consecutive user turns", () => {
+    const steps = geminiService.buildStatelessConversationInput(
+      [
+        { role: "user", content: "hlo", _internalAttachments: [] },
+        { role: "user", content: "still there?", _internalAttachments: [] },
+        { role: "assistant", content: "Yes, I am here!", _internalAttachments: [] },
+      ],
+      "What did I ask?",
+      []
+    );
+    assert.equal(Array.isArray(steps), true);
+    assert.equal(steps[0].type, "user_input");
+    assert.equal(steps[0].content.length, 2);
+    assert.equal(steps[1].type, "model_output");
+    assert.equal(steps[2].type, "user_input");
+  });
+
   it("sanitizes Gemini API errors without leaking secrets", () => {
     const quota = sanitizeErrorForClient({
       status: 429,

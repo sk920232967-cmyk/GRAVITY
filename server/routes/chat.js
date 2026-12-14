@@ -10,6 +10,7 @@ import {
   addMessage,
   createConversation,
   getConversationOwned,
+  getConversationOwner,
   getMessagesWithAttachments,
   setConversationAutoTitle,
   updateConversationInteraction,
@@ -102,20 +103,68 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
 
   // Verify or create owned conversation
   let conversation;
+  let fallbackClientHistory = [];
+  const clientPrevInteractionId =
+    typeof req.body?.previousInteractionId === "string"
+      ? req.body.previousInteractionId.trim().slice(0, 200)
+      : "";
+
+  if (typeof req.body?.history === "string" && req.body.history.length <= 32768) {
+    try {
+      const parsed = JSON.parse(req.body.history);
+      if (Array.isArray(parsed)) {
+        fallbackClientHistory = parsed
+          .filter(
+            (m) =>
+              m &&
+              (m.role === "user" || m.role === "assistant") &&
+              typeof m.content === "string" &&
+              m.content.trim().length > 0
+          )
+          .slice(-10)
+          .map((m) => ({
+            role: m.role,
+            content: m.content.slice(0, 8000),
+            _internalAttachments: [],
+          }));
+      }
+    } catch {
+      // Ignore malformed optional history
+    }
+  }
+
   if (rawConvId) {
     if (!isValidUuid(rawConvId)) {
       return res.status(400).json({ error: "Invalid conversation ID." });
     }
     conversation = getConversationOwned(rawConvId, req.ownerId);
     if (!conversation) {
-      return res.status(404).json({ error: "Conversation not found." });
+      const existingOwner = getConversationOwner(rawConvId);
+      // Strict access check: never allow accessing another owner's conversation
+      if (existingOwner && existingOwner !== req.ownerId) {
+        return res.status(404).json({ error: "Conversation not found." });
+      }
+      // On ephemeral serverless (Vercel /tmp), allow recreating the session's conversation cleanly
+      if (process.env.VERCEL) {
+        conversation = createConversation({
+          id: rawConvId,
+          ownerId: req.ownerId,
+        });
+        if (clientPrevInteractionId) {
+          conversation.lastInteractionId = clientPrevInteractionId;
+        }
+      } else {
+        return res.status(404).json({ error: "Conversation not found." });
+      }
     }
   } else {
     conversation = createConversation({ ownerId: req.ownerId });
   }
 
   // Load history BEFORE saving current user message (used if stateless replay fallback is needed)
-  const priorMessages = getMessagesWithAttachments(conversation.id);
+  const dbHistory = getMessagesWithAttachments(conversation.id);
+  const priorMessages =
+    dbHistory.length > 0 ? dbHistory : fallbackClientHistory;
 
   // Save user message + attachments on disk
   const userMessage = addMessage({
