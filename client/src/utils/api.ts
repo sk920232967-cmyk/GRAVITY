@@ -94,6 +94,7 @@ export async function sendChatStream(options: {
   conversationId: string | null;
   message: string;
   files: File[];
+  editMessageId?: string | null;
   previousInteractionId?: string | null;
   history?: Array<{ role: "user" | "assistant"; content: string }>;
   signal?: AbortSignal;
@@ -102,6 +103,9 @@ export async function sendChatStream(options: {
   const form = new FormData();
   if (options.conversationId) {
     form.append("conversationId", options.conversationId);
+  }
+  if (options.editMessageId) {
+    form.append("editMessageId", options.editMessageId);
   }
   if (options.previousInteractionId) {
     form.append("previousInteractionId", options.previousInteractionId);

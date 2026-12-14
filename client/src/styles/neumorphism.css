@@ -678,6 +678,96 @@ textarea {
   font-size: 0.95rem;
   word-wrap: break-word;
   overflow-wrap: anywhere;
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.message-bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.message-bubble-wrap.user {
+  align-items: flex-end;
+  max-width: min(82%, 700px);
+}
+
+.message-bubble-wrap.assistant {
+  flex: 1;
+  align-items: stretch;
+}
+
+.message-bubble-wrap.user .message-bubble {
+  max-width: 100%;
+  -webkit-touch-callout: none;
+}
+
+.message-bubble.holding {
+  transform: scale(0.985);
+}
+
+.hold-action-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: var(--radius-pill);
+  animation: fadeSlideUp 160ms ease;
+}
+
+.hold-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 6px 10px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.hold-action-btn:hover {
+  background: var(--bg-well);
+}
+
+.message-edit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: min(320px, 72vw);
+}
+
+.message-edit-textarea {
+  width: 100%;
+  min-height: 64px;
+  max-height: 220px;
+  resize: vertical;
+  border-radius: 14px;
+  padding: 10px 12px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  outline: none;
+}
+
+.message-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.message-edit-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 0.8rem;
+  font-weight: 600;
 }
 
 .message-row.user .message-bubble {
@@ -1301,6 +1391,10 @@ textarea {
   .message-bubble {
     max-width: 92%;
     padding: 12px 14px;
+  }
+
+  .message-bubble-wrap.user {
+    max-width: 92%;
   }
 
   .message-row.assistant .assistant-avatar {

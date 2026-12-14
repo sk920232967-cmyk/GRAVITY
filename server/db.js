@@ -250,6 +250,107 @@ export function addMessage({
   };
 }
 
+export function prepareEditedUserMessage({
+  conversationId,
+  ownerId,
+  messageId,
+  newContent,
+}) {
+  const db = getDb();
+  const conv = getConversationOwned(conversationId, ownerId);
+  if (!conv) return null;
+
+  const target = db
+    .prepare(
+      `SELECT rowid, id, conversation_id, role, content, created_at
+       FROM messages
+       WHERE id = ? AND conversation_id = ?`
+    )
+    .get(messageId, conversationId);
+
+  if (!target || target.role !== "user") {
+    return null;
+  }
+
+  const laterMessages = db
+    .prepare(
+      `SELECT id FROM messages
+       WHERE conversation_id = ?
+         AND (created_at > ? OR (created_at = ? AND rowid > ?))`
+    )
+    .all(conversationId, target.created_at, target.created_at, target.rowid);
+
+  if (laterMessages.length > 0) {
+    const placeholders = laterMessages.map(() => "?").join(", ");
+    const laterIds = laterMessages.map((m) => m.id);
+    const attRows = db
+      .prepare(
+        `SELECT storage_path FROM attachments WHERE message_id IN (${placeholders})`
+      )
+      .all(...laterIds);
+
+    db.prepare(`DELETE FROM messages WHERE id IN (${placeholders})`).run(
+      ...laterIds
+    );
+
+    for (const att of attRows) {
+      if (att.storage_path) {
+        try {
+          fs.unlinkSync(att.storage_path);
+        } catch {
+          // Ignore missing files
+        }
+      }
+    }
+  }
+
+  const now = Date.now();
+  db.prepare(`UPDATE messages SET content = ? WHERE id = ?`).run(
+    newContent,
+    target.id
+  );
+
+  const prevAssistant = db
+    .prepare(
+      `SELECT interaction_id FROM messages
+       WHERE conversation_id = ?
+         AND role = 'assistant'
+         AND interaction_id IS NOT NULL
+         AND (created_at < ? OR (created_at = ? AND rowid < ?))
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 1`
+    )
+    .get(conversationId, target.created_at, target.created_at, target.rowid);
+
+  const rewoundInteractionId = prevAssistant?.interaction_id || null;
+  db.prepare(
+    `UPDATE conversations
+     SET last_interaction_id = ?, updated_at = ?
+     WHERE id = ? AND owner_id = ?`
+  ).run(rewoundInteractionId, now, conversationId, ownerId);
+
+  const allMessages = getMessagesWithAttachments(conversationId);
+  const targetIdx = allMessages.findIndex((m) => m.id === target.id);
+  const priorMessages = targetIdx > 0 ? allMessages.slice(0, targetIdx) : [];
+  const updatedRow = allMessages[targetIdx];
+
+  return {
+    userMessage: {
+      id: updatedRow.id,
+      conversationId: updatedRow.conversationId,
+      role: updatedRow.role,
+      content: updatedRow.content,
+      interactionId: updatedRow.interactionId,
+      modelUsed: updatedRow.modelUsed,
+      createdAt: updatedRow.createdAt,
+      attachments: updatedRow.attachments,
+    },
+    internalAttachments: updatedRow._internalAttachments || [],
+    priorMessages,
+    lastInteractionId: rewoundInteractionId,
+  };
+}
+
 export function addAttachment({
   id,
   conversationId,

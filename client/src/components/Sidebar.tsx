@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   Check,
   MessageSquarePlus,
@@ -39,6 +39,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const clearHold = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdStartRef.current = null;
+  };
 
   const startRename = (e: React.MouseEvent, conv: ConversationSummary) => {
     e.stopPropagation();
@@ -130,7 +141,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={conv.id}
                   role="listitem"
                   className={`chat-item ${isActive ? "active" : ""}`}
+                  onPointerDown={(e) => {
+                    if (isEditing || (e.pointerType === "mouse" && e.button !== 0)) {
+                      return;
+                    }
+                    const target = e.target as HTMLElement;
+                    if (target.closest("button, input")) return;
+                    holdStartRef.current = { x: e.clientX, y: e.clientY };
+                    holdTimerRef.current = window.setTimeout(() => {
+                      holdTimerRef.current = null;
+                      suppressClickRef.current = true;
+                      setEditingId(conv.id);
+                      setDraftTitle(conv.title);
+                    }, 450);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!holdStartRef.current) return;
+                    if (
+                      Math.abs(e.clientX - holdStartRef.current.x) > 10 ||
+                      Math.abs(e.clientY - holdStartRef.current.y) > 10
+                    ) {
+                      clearHold();
+                    }
+                  }}
+                  onPointerUp={clearHold}
+                  onPointerLeave={clearHold}
+                  onPointerCancel={clearHold}
                   onClick={() => {
+                    if (suppressClickRef.current) {
+                      suppressClickRef.current = false;
+                      return;
+                    }
                     if (!isEditing) onSelectConversation(conv.id);
                   }}
                 >

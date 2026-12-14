@@ -385,5 +385,58 @@ describe("GRAVITY Backend API & Multi-turn Flows", () => {
     const detail = await detailRes.json();
     assert.equal(detail.conversation.title, "Image & Doc Analysis");
     assert.ok(detail.messages.length >= 6);
+
+    // 7. Verify editing an earlier user message updates it, preserves its attachment, truncates later turns, and regenerates
+    geminiService.streamChat = async ({
+      prompt,
+      attachments,
+      previousInteractionId,
+      onDelta,
+    }) => {
+      const reply = `Regenerated for "${prompt}" (files=${attachments.length}, prev=${previousInteractionId || "none"})`;
+      onDelta?.(reply);
+      return {
+        text: reply,
+        interactionId: "int_edited",
+        modelUsed: "gemini-3.5-flash-lite",
+      };
+    };
+
+    const firstUserMsgId = detail.messages[0].id;
+    // Stranger cannot edit owner's message
+    const strangerEdit = await fetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      body: (() => {
+        const f = new FormData();
+        f.append("conversationId", convId);
+        f.append("editMessageId", firstUserMsgId);
+        f.append("message", "Hijack edit");
+        return f;
+      })(),
+    });
+    assert.equal(strangerEdit.status, 404);
+
+    // Owner edits first message (which had the PNG attachment)
+    const editForm = new FormData();
+    editForm.append("conversationId", convId);
+    editForm.append("editMessageId", firstUserMsgId);
+    editForm.append("message", "Updated image question");
+    const editRes = await fetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      headers: { Cookie: ownerCookie },
+      body: editForm,
+    });
+    assert.equal(editRes.status, 200);
+    const editSse = await editRes.text();
+    assert.ok(editSse.includes("Updated image question"));
+    assert.ok(editSse.includes("files=1, prev=none"));
+
+    const afterEditRes = await fetch(`${baseUrl}/api/conversations/${convId}`, {
+      headers: { Cookie: ownerCookie },
+    });
+    const afterEdit = await afterEditRes.json();
+    assert.equal(afterEdit.messages.length, 2);
+    assert.equal(afterEdit.messages[0].content, "Updated image question");
+    assert.equal(afterEdit.messages[0].attachments.length, 1);
   });
 });

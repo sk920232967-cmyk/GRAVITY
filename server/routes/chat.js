@@ -12,6 +12,7 @@ import {
   getConversationOwned,
   getConversationOwner,
   getMessagesWithAttachments,
+  prepareEditedUserMessage,
   setConversationAutoTitle,
   updateConversationInteraction,
 } from "../db.js";
@@ -74,11 +75,19 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
     typeof req.body?.conversationId === "string"
       ? req.body.conversationId.trim()
       : "";
+  const editMessageId =
+    typeof req.body?.editMessageId === "string"
+      ? req.body.editMessageId.trim()
+      : "";
   const messageText =
     typeof req.body?.message === "string" ? req.body.message.trim() : "";
   const files = Array.isArray(req.files) ? req.files : [];
 
-  if (!messageText && files.length === 0) {
+  if (editMessageId && !isValidUuid(editMessageId)) {
+    return res.status(400).json({ error: "Invalid message ID." });
+  }
+
+  if (!messageText && files.length === 0 && !editMessageId) {
     return res.status(400).json({
       error: "Please enter a message or attach a file/image.",
     });
@@ -161,52 +170,88 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
     conversation = createConversation({ ownerId: req.ownerId });
   }
 
-  // Load history BEFORE saving current user message (used if stateless replay fallback is needed)
-  const dbHistory = getMessagesWithAttachments(conversation.id);
-  const priorMessages =
-    dbHistory.length > 0 ? dbHistory : fallbackClientHistory;
+  // Load history or prepare edited message
+  let priorMessages = [];
+  let userMessage;
+  let storedAttachments = [];
+  let internalAttachments = [];
 
-  // Save user message + attachments on disk
-  const userMessage = addMessage({
-    conversationId: conversation.id,
-    role: "user",
-    content: messageText,
-  });
-
-  const storedAttachments = [];
-  const internalAttachments = [];
-  const convUploadDir = path.join(config.uploadDir, conversation.id);
-  fs.mkdirSync(convUploadDir, { recursive: true });
-
-  // Only process attachments if files were actually uploaded
-  if (validatedFiles.length > 0) {
-    for (const vf of validatedFiles) {
-      const attId = crypto.randomUUID();
-      const ext = path.extname(vf.safeName) || "";
-      const diskPath = path.join(convUploadDir, `${attId}${ext}`);
-      fs.writeFileSync(diskPath, vf.buffer);
-
-      const publicAtt = addAttachment({
-        id: attId,
-        conversationId: conversation.id,
-        messageId: userMessage.id,
-        kind: vf.kind,
-        originalName: vf.safeName,
-        mimeType: vf.mimeType,
-        sizeBytes: vf.sizeBytes,
-        storagePath: diskPath,
-      });
-
-      storedAttachments.push(publicAtt);
-      internalAttachments.push({
-        ...publicAtt,
-        originalName: vf.safeName,
-        storagePath: diskPath,
-      });
+  if (editMessageId) {
+    if (!rawConvId) {
+      return res.status(400).json({ error: "Conversation ID is required when editing." });
     }
-  }
+    const edited = prepareEditedUserMessage({
+      conversationId: rawConvId,
+      ownerId: req.ownerId,
+      messageId: editMessageId,
+      newContent: messageText,
+    });
+    if (edited) {
+      if (!messageText && edited.userMessage.attachments.length === 0) {
+        return res.status(400).json({ error: "Edited message cannot be empty." });
+      }
+      userMessage = edited.userMessage;
+      storedAttachments = edited.userMessage.attachments;
+      internalAttachments = edited.internalAttachments;
+      priorMessages = edited.priorMessages;
+      conversation.lastInteractionId = edited.lastInteractionId;
+    } else if (process.env.VERCEL) {
+      if (!messageText) {
+        return res.status(400).json({ error: "Edited message cannot be empty." });
+      }
+      priorMessages = fallbackClientHistory;
+      userMessage = addMessage({
+        conversationId: conversation.id,
+        role: "user",
+        content: messageText,
+      });
+      conversation.lastInteractionId = clientPrevInteractionId || null;
+    } else {
+      return res.status(404).json({ error: "Message not found or cannot be edited." });
+    }
+  } else {
+    const dbHistory = getMessagesWithAttachments(conversation.id);
+    priorMessages = dbHistory.length > 0 ? dbHistory : fallbackClientHistory;
 
-  userMessage.attachments = storedAttachments;
+    userMessage = addMessage({
+      conversationId: conversation.id,
+      role: "user",
+      content: messageText,
+    });
+
+    const convUploadDir = path.join(config.uploadDir, conversation.id);
+    fs.mkdirSync(convUploadDir, { recursive: true });
+
+    // Only process attachments if files were actually uploaded
+    if (validatedFiles.length > 0) {
+      for (const vf of validatedFiles) {
+        const attId = crypto.randomUUID();
+        const ext = path.extname(vf.safeName) || "";
+        const diskPath = path.join(convUploadDir, `${attId}${ext}`);
+        fs.writeFileSync(diskPath, vf.buffer);
+
+        const publicAtt = addAttachment({
+          id: attId,
+          conversationId: conversation.id,
+          messageId: userMessage.id,
+          kind: vf.kind,
+          originalName: vf.safeName,
+          mimeType: vf.mimeType,
+          sizeBytes: vf.sizeBytes,
+          storagePath: diskPath,
+        });
+
+        storedAttachments.push(publicAtt);
+        internalAttachments.push({
+          ...publicAtt,
+          originalName: vf.safeName,
+          storagePath: diskPath,
+        });
+      }
+    }
+
+    userMessage.attachments = storedAttachments;
+  }
 
   // Begin SSE response
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");

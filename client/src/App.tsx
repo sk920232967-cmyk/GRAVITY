@@ -514,6 +514,151 @@ export const App: React.FC = () => {
     [activeConversationId, input, messages, pendingFiles, persistActiveChatId]
   );
 
+  const handleEditAndResend = useCallback(
+    async (messageId: string, newContent: string) => {
+      if (submitLockRef.current || !activeConversationId) return;
+      const trimmed = newContent.trim();
+      const targetIndex = messages.findIndex((m) => m.id === messageId);
+      if (targetIndex === -1) return;
+      const targetMsg = messages[targetIndex];
+      if (targetMsg.role !== "user") return;
+      if (!trimmed && targetMsg.attachments.length === 0) return;
+
+      submitLockRef.current = true;
+      setIsBusy(true);
+      setInputError(null);
+
+      const priorSlice = messages.slice(0, targetIndex);
+      const lastInteractionId =
+        [...priorSlice]
+          .reverse()
+          .find((m) => m.role === "assistant" && m.interactionId)
+          ?.interactionId || null;
+
+      const compactHistory = priorSlice
+        .filter((m) => !m.isError && !m.isStreaming && m.content.trim())
+        .slice(-10)
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      const updatedUserMsg: ChatMessage = {
+        ...targetMsg,
+        content: trimmed,
+      };
+      const tempAssistantId = `temp-assistant-${Date.now()}`;
+      const optimisticAssistantMsg: ChatMessage = {
+        id: tempAssistantId,
+        conversationId: activeConversationId,
+        role: "assistant",
+        content: "",
+        createdAt: Date.now(),
+        attachments: [],
+        isStreaming: true,
+      };
+
+      setMessages([...priorSlice, updatedUserMsg, optimisticAssistantMsg]);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        await sendChatStream({
+          conversationId: activeConversationId,
+          message: trimmed,
+          files: [],
+          editMessageId: messageId,
+          previousInteractionId: lastInteractionId,
+          history: compactHistory,
+          signal: controller.signal,
+          callbacks: {
+            onMeta: ({ conversationId, userMessage }) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === messageId
+                    ? userMessage
+                    : m.id === tempAssistantId
+                      ? { ...m, conversationId }
+                      : m
+                )
+              );
+            },
+            onDelta: (deltaText) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === tempAssistantId
+                    ? { ...m, content: m.content + deltaText }
+                    : m
+                )
+              );
+            },
+            onDone: ({ conversationId, title, assistantMessage }) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === tempAssistantId ? assistantMessage : m
+                )
+              );
+              setConversations((prev) => {
+                const existing = prev.find((c) => c.id === conversationId);
+                const now = Date.now();
+                if (existing) {
+                  return [
+                    { ...existing, title, updatedAt: now },
+                    ...prev.filter((c) => c.id !== conversationId),
+                  ];
+                }
+                return prev;
+              });
+            },
+            onError: (errMsg) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === tempAssistantId
+                    ? {
+                        ...m,
+                        content: errMsg,
+                        isStreaming: false,
+                        isError: true,
+                      }
+                    : m
+                )
+              );
+            },
+          },
+        });
+      } catch (err) {
+        if ((err as Error).name === "AbortError") {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? {
+                    ...m,
+                    content: m.content || "Generation stopped.",
+                    isStreaming: false,
+                  }
+                : m
+            )
+          );
+        } else {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Failed to connect to GRAVITY server.";
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? { ...m, content: msg, isStreaming: false, isError: true }
+                : m
+            )
+          );
+        }
+      } finally {
+        submitLockRef.current = false;
+        setIsBusy(false);
+        abortRef.current = null;
+      }
+    },
+    [activeConversationId, messages]
+  );
+
   const showNoticeBanner =
     health && !bannerDismissed && !health.apiKeyConfigured;
 
@@ -567,6 +712,8 @@ export const App: React.FC = () => {
                 <MessageList
                   messages={messages}
                   scrollContainerRef={scrollContainerRef}
+                  isBusy={isBusy}
+                  onEditMessage={handleEditAndResend}
                 />
               )}
             </div>
