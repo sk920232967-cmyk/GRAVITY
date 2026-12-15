@@ -53,10 +53,16 @@ const isPlaceholderKey =
   rawApiKey === "YOUR_NEW_API_KEY" ||
   rawApiKey === "your_api_key_here";
 
-const parsedTimeout = Number.parseInt(process.env.GEMINI_TIMEOUT_MS || "30000", 10);
+const defaultTimeoutStr = isVercel ? "55000" : "90000";
+const parsedTimeout = Number.parseInt(
+  process.env.GEMINI_TIMEOUT_MS || defaultTimeoutStr,
+  10
+);
 const geminiTimeoutMs = Number.isFinite(parsedTimeout)
   ? Math.min(Math.max(parsedTimeout, 10000), 300000)
-  : 90000;
+  : isVercel
+    ? 55000
+    : 90000;
 
 const vercelOrigins = [
   process.env.VERCEL_URL,
@@ -83,9 +89,14 @@ export const config = {
   nodeEnv: process.env.NODE_ENV || "development",
   isProd: process.env.NODE_ENV === "production",
   geminiApiKey: isPlaceholderKey ? "" : rawApiKey,
-  requestedModel: (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim(),
+  requestedModel: (process.env.GEMINI_MODEL || "gemini-3.1-flash-lite").trim(),
   fallbackModel: "gemini-4-hydrogen",
-  titleModel: "gemini-3.5-flash-lite",
+  fastAlternateModel:
+    (process.env.GEMINI_MODEL || "gemini-3.1-flash-lite").trim() ===
+    "gemini-3.1-flash-lite"
+      ? "gemini-3.5-flash-lite"
+      : "gemini-3.1-flash-lite",
+  titleModel: "gemini-3.1-flash-lite",
   supportedModels: [
     "gemini-4-hydrogen",
     "gemini-4-neon",

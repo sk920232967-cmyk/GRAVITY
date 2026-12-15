@@ -89,16 +89,23 @@ class GeminiService {
     return { ...this.modelState };
   }
 
-  async verifyModelOnStartup() {
+  syncDeprecatedModel() {
     const requested = config.requestedModel;
     this.modelState.requestedModel = requested;
     this.modelState.apiKeyConfigured = Boolean(config.geminiApiKey);
-    this.modelState.lastCheckedAt = new Date().toISOString();
-
     if (config.deprecatedModels.has(requested)) {
       this.modelState.activeModel = config.fallbackModel;
       this.modelState.fallbackUsed = true;
       this.modelState.notice = `Requested model "${requested}" is deprecated. Using supported model "${config.fallbackModel}" instead.`;
+    }
+  }
+
+  async verifyModelOnStartup() {
+    this.syncDeprecatedModel();
+    const requested = config.requestedModel;
+    this.modelState.lastCheckedAt = new Date().toISOString();
+
+    if (this.modelState.fallbackUsed) {
       console.warn(`[GRAVITY] ${this.modelState.notice}`);
     }
 
@@ -119,10 +126,7 @@ class GeminiService {
       await ai.models.get({ model: candidate });
       this.modelState.activeModel = candidate;
       this.modelState.verified = true;
-      if (candidate === "gemini-3.5-flash-lite") {
-        this.modelState.notice =
-          'Model "gemini-3.5-flash-lite" verified. Note: "gemini-4-hydrogen" is also supported as the recommended Gemini 4 upgrade.';
-      } else if (!this.modelState.fallbackUsed) {
+      if (!this.modelState.fallbackUsed) {
         this.modelState.notice = `Model "${candidate}" verified and active.`;
       }
       console.info(`[GRAVITY] ${this.modelState.notice}`);
@@ -202,11 +206,22 @@ class GeminiService {
 
   buildStatelessConversationInput(historyMessages, currentPrompt, currentAttachments) {
     const steps = [];
-    // Include recent turns (and preserve all attached images/files across history)
-    const recentHistory = historyMessages.slice(-10);
+    // Keep last 8 turns; only replay binary/file attachments from the latest 2 attachment turns to minimize latency
+    const recentHistory = historyMessages.slice(-8);
+    let attachmentTurnsRemaining = 2;
+    const includeAttachmentsFlags = new Array(recentHistory.length).fill(false);
+    for (let i = recentHistory.length - 1; i >= 0; i -= 1) {
+      const atts = recentHistory[i]._internalAttachments || [];
+      if (atts.length > 0 && attachmentTurnsRemaining > 0) {
+        includeAttachmentsFlags[i] = true;
+        attachmentTurnsRemaining -= 1;
+      }
+    }
 
-    for (const msg of recentHistory) {
-      const hasAttachments = (msg._internalAttachments || []).length > 0;
+    for (let i = 0; i < recentHistory.length; i += 1) {
+      const msg = recentHistory[i];
+      const msgAtts = includeAttachmentsFlags[i] ? msg._internalAttachments || [] : [];
+      const hasAttachments = msgAtts.length > 0;
       const cleanContent = String(msg.content || "").trim();
       if (!cleanContent && !hasAttachments) continue;
 
@@ -218,10 +233,7 @@ class GeminiService {
           content: [{ type: "text", text: cleanContent }],
         });
       } else {
-        const parts = this.buildContentParts(
-          cleanContent,
-          msg._internalAttachments || []
-        );
+        const parts = this.buildContentParts(cleanContent, msgAtts);
         if (parts.length === 0) continue;
         // Merge consecutive user_input steps (e.g. after a cancelled/errored turn)
         const prev = steps[steps.length - 1];
@@ -277,7 +289,7 @@ class GeminiService {
       attachments.length === 0 ? await fetchLiveWebContext(prompt) : "";
     const systemInstruction = buildSystemInstruction(liveContext);
 
-    const runStream = async (modelToUse, usePreviousId) => {
+    const runStream = async (modelToUse, usePreviousId, allowStallAbort = true) => {
       const input = usePreviousId
         ? this.buildContentParts(prompt, attachments)
         : historyMessages.length > 0
@@ -298,54 +310,146 @@ class GeminiService {
         requestParams.previous_interaction_id = previousInteractionId;
       }
 
-      const stream = await ai.interactions.create(requestParams);
+      const attemptController = new AbortController();
+      let stalledBeforeFirstToken = false;
+      let gotFirstText = false;
+
+      const onParentAbort = () => attemptController.abort(signal?.reason);
+      if (signal?.aborted) {
+        const abortErr = new Error("Request aborted");
+        abortErr.status = 499;
+        throw abortErr;
+      }
+      signal?.addEventListener("abort", onParentAbort, { once: true });
+
+      const ttftCapMs = attachments.length > 0 ? 22000 : 10500;
+      const ttftTimer = allowStallAbort
+        ? setTimeout(() => {
+            if (!gotFirstText) {
+              stalledBeforeFirstToken = true;
+              attemptController.abort(new Error("ttft_stall"));
+            }
+          }, ttftCapMs)
+        : null;
 
       let interactionId = null;
       let fullText = "";
       let completed = false;
+      let modelOutputDone = false;
       let streamError = null;
+      const activeStepTypes = new Map();
 
-      for await (const event of stream) {
-        if (signal?.aborted) {
-          const abortErr = new Error("Request aborted");
-          abortErr.status = 499;
-          throw abortErr;
-        }
+      try {
+        const stream = await ai.interactions.create(requestParams, {
+          timeout_ms: config.geminiTimeoutMs,
+          fetch_options: { signal: attemptController.signal },
+        });
 
-        if (event.interaction?.id) {
-          interactionId = event.interaction.id;
-        }
-
-        if (event.event_type === "error") {
-          streamError = event.error || new Error("Stream interrupted");
-          break;
-        }
-
-        // Immediately forward delta events to callback for low-latency streaming
-        if (event.event_type === "step.delta" && event.delta?.type === "text") {
-          const chunk = event.delta.text || "";
-          if (chunk) {
-            onDelta?.(chunk);
+        const iterator = stream[Symbol.asyncIterator]();
+        while (true) {
+          if (signal?.aborted) {
+            const abortErr = new Error("Request aborted");
+            abortErr.status = 499;
+            throw abortErr;
           }
-          fullText += chunk;
-        } else if (event.event_type === "interaction.completed") {
-          completed = true;
+
+          const nextPromise = iterator.next();
+          let iterResult;
+          if (modelOutputDone && interactionId && fullText.trim()) {
+            // Avoid stalling 10-20s waiting for trailing interaction.completed once model_output has finished
+            iterResult = await Promise.race([
+              nextPromise,
+              new Promise((resolve) =>
+                setTimeout(() => resolve({ done: true, timedOutPostOutput: true }), 1200)
+              ),
+            ]);
+            if (iterResult.timedOutPostOutput) {
+              completed = true;
+              iterator.return?.().catch(() => {});
+              break;
+            }
+          } else {
+            iterResult = await nextPromise;
+          }
+
+          if (iterResult.done) break;
+          const event = iterResult.value;
+
           if (event.interaction?.id) {
             interactionId = event.interaction.id;
           }
-          if (!fullText && event.interaction?.output_text) {
-            fullText = event.interaction.output_text;
-            onDelta?.(fullText);
+
+          if (event.event_type === "error") {
+            streamError = event.error || new Error("Stream interrupted");
+            break;
+          }
+
+          if (event.event_type === "step.start" && typeof event.index === "number") {
+            activeStepTypes.set(event.index, event.step?.type);
+          } else if (event.event_type === "step.stop" && typeof event.index === "number") {
+            if (activeStepTypes.get(event.index) === "model_output" && fullText.trim()) {
+              modelOutputDone = true;
+            }
+          }
+
+          // Immediately forward delta events to callback for low-latency streaming
+          if (event.event_type === "step.delta" && event.delta?.type === "text") {
+            const chunk = event.delta.text || "";
+            if (chunk) {
+              if (!gotFirstText) {
+                gotFirstText = true;
+                if (ttftTimer) clearTimeout(ttftTimer);
+              }
+              onDelta?.(chunk);
+              fullText += chunk;
+            }
+          } else if (event.event_type === "interaction.completed") {
+            completed = true;
+            if (event.interaction?.id) {
+              interactionId = event.interaction.id;
+            }
+            if (!fullText && event.interaction?.output_text) {
+              gotFirstText = true;
+              if (ttftTimer) clearTimeout(ttftTimer);
+              fullText = event.interaction.output_text;
+              onDelta?.(fullText);
+            }
           }
         }
+      } catch (innerErr) {
+        if (stalledBeforeFirstToken && !signal?.aborted) {
+          const stallErr = new Error("Model stalled before first token");
+          stallErr.code = "TTFT_STALL";
+          throw stallErr;
+        }
+        if (fullText.trim()) {
+          // Return already-streamed response cleanly instead of dropping or retrying
+          return {
+            text: fullText,
+            interactionId,
+            modelUsed: modelToUse,
+            wasReplaced: false,
+          };
+        }
+        throw innerErr;
+      } finally {
+        if (ttftTimer) clearTimeout(ttftTimer);
+        signal?.removeEventListener("abort", onParentAbort);
       }
 
-      if ((streamError || !completed) && !signal?.aborted) {
+      // Only fall back to non-streaming unary call when zero text was streamed
+      if ((streamError || !completed) && !fullText.trim() && !signal?.aborted) {
         try {
-          const unary = await ai.interactions.create({
-            ...requestParams,
-            stream: false,
-          });
+          const unary = await ai.interactions.create(
+            {
+              ...requestParams,
+              stream: false,
+            },
+            {
+              timeout_ms: config.geminiTimeoutMs,
+              fetch_options: { signal },
+            }
+          );
           const unaryText = String(unary.output_text || "");
           if (unaryText) {
             return {
@@ -356,9 +460,9 @@ class GeminiService {
             };
           }
         } catch (fallbackErr) {
-          if (!fullText) throw fallbackErr;
+          throw fallbackErr;
         }
-        if (streamError && !fullText) {
+        if (streamError) {
           const err = new Error(
             streamError.message || "Gemini stream ended with an error."
           );
@@ -378,8 +482,10 @@ class GeminiService {
     const primaryModel = this.modelState.activeModel;
 
     try {
-      return await runStream(primaryModel, Boolean(previousInteractionId));
+      return await runStream(primaryModel, Boolean(previousInteractionId), true);
     } catch (err) {
+      if (signal?.aborted) throw err;
+
       const msg = String(err?.message || "");
       const isPreviousInvalid =
         Boolean(previousInteractionId) &&
@@ -388,19 +494,32 @@ class GeminiService {
 
       if (isPreviousInvalid) {
         // Fallback seamlessly to full history replay (preserving image/file context)
-        return await runStream(primaryModel, false);
+        return await runStream(primaryModel, false, true);
       }
 
+      const isTtftStall = err?.code === "TTFT_STALL";
+      const isTransientFailure = err?.status === 503 || err?.status === 502;
       const isModelUnavailable =
-        (err?.status === 404 || /model.*not found|NOT_FOUND/i.test(msg)) &&
-        primaryModel !== config.fallbackModel;
+        err?.status === 404 || /model.*not found|NOT_FOUND/i.test(msg);
 
-      if (isModelUnavailable) {
+      const altFastModel =
+        config.fastAlternateModel && config.fastAlternateModel !== primaryModel
+          ? config.fastAlternateModel
+          : config.fallbackModel;
+
+      if ((isTtftStall || isTransientFailure) && altFastModel !== primaryModel) {
+        console.warn(
+          `[GRAVITY] Primary model "${primaryModel}" ${isTtftStall ? "stalled" : "hit transient error"}; failing over to "${altFastModel}".`
+        );
+        return await runStream(altFastModel, false, false);
+      }
+
+      if (isModelUnavailable && primaryModel !== config.fallbackModel) {
         this.modelState.activeModel = config.fallbackModel;
         this.modelState.fallbackUsed = true;
         this.modelState.notice = `Requested model "${primaryModel}" was unavailable at runtime. Switched to "${config.fallbackModel}".`;
         console.warn(`[GRAVITY] ${this.modelState.notice}`);
-        return await runStream(config.fallbackModel, Boolean(previousInteractionId));
+        return await runStream(config.fallbackModel, Boolean(previousInteractionId), false);
       }
 
       throw err;

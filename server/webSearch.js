@@ -1,5 +1,5 @@
 const LIVE_INTENT_RE =
-  /\b(latest|current|today|now|recent|news|update|updates|schedule|exam\s*date|dates|2026|2027|2028|score|winner|price|weather|stock|release|version|president|prime\s*minister|pm|cm|ceo|aaj|abhi|kal|taaza|kab\s*hoga|kab\s*hai|kitni\s*tarikh)\b/i;
+  /\b(latest|today|recent|news|schedule|exam\s*date|dates|2026|2027|2028|score|winner|price|weather|stock|prime\s*minister|president|chief\s*minister|current\s+(?:year|date|time|pm|cm|ceo|price|score|status|version|release)|right\s+now|aaj|abhi|kal|taaza|kab\s*hoga|kab\s*hai|kitni\s*tarikh)\b/i;
 
 function decodeXmlEntities(str) {
   return str
@@ -28,7 +28,7 @@ async function fetchGoogleNewsRss(query) {
 
   const res = await fetch(url, {
     headers: { "User-Agent": "GRAVITY-Assistant/1.0" },
-    signal: AbortSignal.timeout(2500),
+    signal: AbortSignal.timeout(1100),
   });
   if (!res.ok) return [];
 
@@ -62,7 +62,7 @@ async function fetchWikipediaSummary(query) {
 
   const res = await fetch(url, {
     headers: { "User-Agent": "GRAVITY-Assistant/1.0" },
-    signal: AbortSignal.timeout(2500),
+    signal: AbortSignal.timeout(1100),
   });
   if (!res.ok) return [];
 
@@ -81,10 +81,16 @@ export async function fetchLiveWebContext(promptText) {
   const cleanQuery = promptText.trim().slice(0, 180);
 
   try {
-    const [newsResult, wikiResult] = await Promise.allSettled([
+    const fetchBoth = Promise.allSettled([
       fetchGoogleNewsRss(cleanQuery),
       fetchWikipediaSummary(cleanQuery),
     ]);
+    const timeoutCap = new Promise((resolve) =>
+      setTimeout(() => resolve([]), 1200)
+    );
+    const settled = await Promise.race([fetchBoth, timeoutCap]);
+    if (!Array.isArray(settled) || settled.length < 2) return "";
+    const [newsResult, wikiResult] = settled;
 
     const newsItems =
       newsResult.status === "fulfilled" ? newsResult.value : [];

@@ -295,6 +295,12 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
     abortController.abort(new Error("timeout"));
   }, config.geminiTimeoutMs);
 
+  const keepaliveHandle = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(": keepalive\n\n");
+    }
+  }, 3500);
+
   let clientClosed = false;
   res.on("close", () => {
     if (!res.writableEnded) {
@@ -460,6 +466,7 @@ router.post("/chat", chatLimiter, handleUploadMiddleware, async (req, res) => {
       });
     }
   } finally {
+    clearInterval(keepaliveHandle);
     clearTimeout(timeoutHandle);
     if (!res.writableEnded) {
       res.end();

@@ -294,7 +294,7 @@ export function sanitizeErrorForClient(err) {
       status: 504,
       code: "TIMEOUT",
       message:
-        "The request timed out while waiting for Gemini. Please try again with a shorter prompt or smaller file.",
+        "Gemini took too long to respond. Please try sending your message again.",
     };
   }
 
