@@ -9,3 +9,6 @@ uploads
 *.sqlite
 *.db
 .git
+electron
+dist-electron
+release
