@@ -21,6 +21,7 @@ import { Navbar } from "./components/Navbar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { MessageList } from "./components/MessageList";
 import { ChatInputBar } from "./components/ChatInputBar";
+import { InstallModal } from "./components/InstallModal";
 import { downloadMarkdownPdf } from "./utils/pdfGenerator";
 
 const THEME_STORAGE_KEY = "gravity_theme";
@@ -80,6 +81,16 @@ export const App: React.FC = () => {
     prompt: () => Promise<void>;
     userChoice: Promise<{ outcome: string }>;
   } | null>(null);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [isAppInstalled, setIsAppInstalled] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    const nav = navigator as Navigator & { standalone?: boolean };
+    return (
+      window.matchMedia?.("(display-mode: standalone)")?.matches === true ||
+      nav.standalone === true ||
+      /Electron/i.test(navigator.userAgent)
+    );
+  });
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -112,7 +123,11 @@ export const App: React.FC = () => {
         }
       );
     };
-    const onInstalled = () => setInstallPrompt(null);
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      setIsAppInstalled(true);
+      setInstallModalOpen(false);
+    };
 
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onInstalled);
@@ -711,15 +726,26 @@ export const App: React.FC = () => {
     [activeConversationId, messages]
   );
 
-  const handleInstallApp = useCallback(async () => {
+  const triggerNativeInstall = useCallback(async () => {
     if (!installPrompt) return;
     try {
       await installPrompt.prompt();
-      await installPrompt.userChoice;
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === "accepted") {
+        setInstallModalOpen(false);
+      }
     } finally {
       setInstallPrompt(null);
     }
   }, [installPrompt]);
+
+  const handleInstallApp = useCallback(async () => {
+    if (installPrompt) {
+      await triggerNativeInstall();
+      return;
+    }
+    setInstallModalOpen(true);
+  }, [installPrompt, triggerNativeInstall]);
 
   const showNoticeBanner =
     health && !bannerDismissed && !health.apiKeyConfigured;
@@ -740,7 +766,7 @@ export const App: React.FC = () => {
           onRenameConversation={handleRenameConversation}
           onDeleteConversation={handleDeleteConversation}
           onCloseMobile={() => setSidebarOpen(false)}
-          canInstall={Boolean(installPrompt)}
+          canInstall={!isAppInstalled}
           onInstallApp={handleInstallApp}
         />
 
@@ -752,6 +778,8 @@ export const App: React.FC = () => {
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
             onToggleTheme={handleToggleTheme}
             onNewChat={handleNewChat}
+            showInstall={!isAppInstalled}
+            onInstallApp={handleInstallApp}
           />
 
           {showNoticeBanner && health?.notice && (
@@ -797,6 +825,13 @@ export const App: React.FC = () => {
           />
         </main>
       </div>
+
+      <InstallModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        hasNativePrompt={Boolean(installPrompt)}
+        onTriggerNativeInstall={triggerNativeInstall}
+      />
     </>
   );
 };

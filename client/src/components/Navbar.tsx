@@ -1,5 +1,5 @@
 import React from "react";
-import { Menu, MessageSquarePlus, Moon, PanelLeft, Sun } from "lucide-react";
+import { Download, Menu, MessageSquarePlus, Moon, PanelLeft, Sun } from "lucide-react";
 import type { HealthInfo, ThemeMode } from "../types";
 import { GravityLogo } from "./GravityLogo";
 
@@ -10,6 +10,8 @@ interface NavbarProps {
   onToggleSidebar: () => void;
   onToggleTheme: () => void;
   onNewChat: () => void;
+  showInstall?: boolean;
+  onInstallApp?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -19,6 +21,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleSidebar,
   onToggleTheme,
   onNewChat,
+  showInstall = false,
+  onInstallApp,
 }) => {
   return (
     <header className="navbar">
@@ -45,6 +49,19 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       <div className="navbar-right">
+        {showInstall && onInstallApp && (
+          <button
+            type="button"
+            className="neu-btn neu-icon-btn"
+            onClick={onInstallApp}
+            aria-label="Install GRAVITY App"
+            title="Install GRAVITY App"
+            data-testid="navbar-install-btn"
+          >
+            <Download size={18} />
+          </button>
+        )}
+
         <button
           type="button"
           className="neu-btn neu-icon-btn"
