@@ -31,6 +31,8 @@ export function createApp() {
           fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
           imgSrc: ["'self'", "data:", "blob:"],
           connectSrc: ["'self'"],
+          manifestSrc: ["'self'"],
+          workerSrc: ["'self'"],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
           frameAncestors: ["'none'"],
@@ -88,8 +90,15 @@ export function createApp() {
       express.static(distDir, {
         maxAge: "1h",
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith(".html")) {
+          if (
+            filePath.endsWith(".html") ||
+            filePath.endsWith("sw.js") ||
+            filePath.endsWith("manifest.webmanifest")
+          ) {
             res.setHeader("Cache-Control", "no-cache");
+          }
+          if (filePath.endsWith(".webmanifest")) {
+            res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
           }
         },
       })

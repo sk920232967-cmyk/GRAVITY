@@ -76,6 +76,10 @@ export const App: React.FC = () => {
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [isBusy, setIsBusy] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<{
+    prompt: () => Promise<void>;
+    userChoice: Promise<{ outcome: string }>;
+  } | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -83,15 +87,40 @@ export const App: React.FC = () => {
   const pendingFilesRef = useRef<PendingFile[]>(pendingFiles);
   pendingFilesRef.current = pendingFiles;
 
-  // Apply theme attribute to <html>
+  // Apply theme attribute and PWA status-bar color
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#17191f" : "#e7ecf3");
+    }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
       // Ignore storage errors
     }
   }, [theme]);
+
+  // Listen for browser PWA install prompt
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(
+        e as unknown as {
+          prompt: () => Promise<void>;
+          userChoice: Promise<{ outcome: string }>;
+        }
+      );
+    };
+    const onInstalled = () => setInstallPrompt(null);
+
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
 
   // Revoke object URLs on unmount
   useEffect(() => {
@@ -125,14 +154,20 @@ export const App: React.FC = () => {
         }
 
         if (savedId && convList.some((c) => c.id === savedId)) {
-          try {
-            const detail = await fetchConversationDetail(savedId);
-            if (!cancelled) {
-              setActiveConversationId(detail.conversation.id);
-              setMessages(detail.messages);
+          const params = new URLSearchParams(window.location.search);
+          if (params.get("new") === "1") {
+            persistActiveChatId(null);
+            window.history.replaceState({}, "", "/");
+          } else {
+            try {
+              const detail = await fetchConversationDetail(savedId);
+              if (!cancelled) {
+                setActiveConversationId(detail.conversation.id);
+                setMessages(detail.messages);
+              }
+            } catch {
+              // Conversation could not be restored
             }
-          } catch {
-            // Conversation could not be restored
           }
         }
       } finally {
@@ -676,6 +711,16 @@ export const App: React.FC = () => {
     [activeConversationId, messages]
   );
 
+  const handleInstallApp = useCallback(async () => {
+    if (!installPrompt) return;
+    try {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+    } finally {
+      setInstallPrompt(null);
+    }
+  }, [installPrompt]);
+
   const showNoticeBanner =
     health && !bannerDismissed && !health.apiKeyConfigured;
 
@@ -695,6 +740,8 @@ export const App: React.FC = () => {
           onRenameConversation={handleRenameConversation}
           onDeleteConversation={handleDeleteConversation}
           onCloseMobile={() => setSidebarOpen(false)}
+          canInstall={Boolean(installPrompt)}
+          onInstallApp={handleInstallApp}
         />
 
         <main className="main-workspace">

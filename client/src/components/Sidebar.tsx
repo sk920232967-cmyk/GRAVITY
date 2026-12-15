@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import {
   Check,
+  Download,
   MessageSquarePlus,
   Moon,
   Pencil,
@@ -22,6 +23,8 @@ interface SidebarProps {
   onRenameConversation: (id: string, title: string) => Promise<void>;
   onDeleteConversation: (id: string) => Promise<void>;
   onCloseMobile: () => void;
+  canInstall?: boolean;
+  onInstallApp?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -35,6 +38,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRenameConversation,
   onDeleteConversation,
   onCloseMobile,
+  canInstall = false,
+  onInstallApp,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
@@ -249,7 +254,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        <div className="sidebar-footer">
+        <div className="sidebar-footer" style={{ flexDirection: "column" }}>
+          {canInstall && onInstallApp && (
+            <button
+              type="button"
+              className="neu-btn neu-btn-accent"
+              onClick={onInstallApp}
+              style={{ width: "100%", height: 40, fontSize: "0.82rem", fontWeight: 600 }}
+              data-testid="install-app-btn"
+            >
+              <Download size={15} />
+              <span>Install App</span>
+            </button>
+          )}
           <button
             type="button"
             className="neu-btn"
