@@ -1602,8 +1602,33 @@ textarea {
   }
 
   .navbar {
-    padding: 0 12px;
+    padding: 0 10px;
     height: 58px;
+    gap: 8px;
+  }
+
+  .navbar-left {
+    gap: 8px;
+  }
+
+  .navbar-right {
+    gap: 7px;
+  }
+
+  .navbar .brand-name {
+    font-size: 0.94rem;
+    letter-spacing: 0.1em;
+  }
+
+  .theme-toggle-btn {
+    width: 40px;
+    min-width: 40px;
+    padding: 0;
+    border-radius: 14px;
+  }
+
+  .theme-toggle-btn span {
+    display: none;
   }
 
   .model-pill {
